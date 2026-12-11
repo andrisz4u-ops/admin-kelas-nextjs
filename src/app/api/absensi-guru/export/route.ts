@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth"
 import { getCalendar } from "@/lib/schoolCalendar"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
-import { sanitizeFilename } from "@/lib/security"
+import { sanitizeFilename, sanitizeExcelCell } from "@/lib/security"
 import ExcelJS from "exceljs"
 import fs from "fs"
 import path from "path"
@@ -15,8 +15,11 @@ export const dynamic = 'force-dynamic'
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const { tanggal, bulan, type } = await request.json()
@@ -25,8 +28,8 @@ export async function POST(request: NextRequest) {
         const [teachersRaw, schoolSettings, waliKelasList] = await Promise.all([
             prisma.user.findMany({
                 where: {
-                    role: { in: ["guru", "guru_mapel", "kepsek", "admin"] },
-                    username: { not: "admin" }
+                    role: { in: ["guru", "guru_mapel", "kepsek"] },
+                    isActive: true,
                 },
                 select: { id: true, name: true, role: true, kelas: true, nip: true },
             }),
@@ -47,7 +50,7 @@ export async function POST(request: NextRequest) {
         staticCalendar.holidays.forEach(h => holidaySet.add(h))
         dbHolidayEvents.forEach(ev => {
             const cur = parseToUTCMidnight(ev.tanggalMulai)
-            const stop = ev.tanggalSelesai ? parseToUTCMidnight(ev.tanggalSelesai) : cur
+            const stop = ev.tanggalSelesai ? parseToUTCMidnight(ev.tanggalSelesai) : new Date(cur.getTime())
             let guard = 0
             while (cur <= stop && guard < 400) {
                 holidaySet.add(formatUTCDateString(cur))
@@ -155,7 +158,18 @@ export async function POST(request: NextRequest) {
         }
 
         // Helper to Create Daily Sheet (Pure UTC Date to avoid WIB/UTC 1-day shift)
-        const createDailySheet = (dateObj: Date, attendanceMap: Map<string, { waktuDatang: string | null; ttdDatang: string | null; waktuPulang: string | null; ttdPulang: string | null }>) => {
+        const STATUS_LABEL_MAP: Record<string, string> = {
+            H: "",
+            S: "Sakit",
+            I: "Izin",
+            DL: "Dinas Luar",
+            C: "Cuti",
+            A: "Alpha",
+        }
+        const createDailySheet = (
+            dateObj: Date,
+            attendanceMap: Map<string, { status: string; keterangan: string | null; waktuDatang: string | null; ttdDatang: string | null; waktuPulang: string | null; ttdPulang: string | null }>
+        ) => {
             const formattedDate = dateObj.toLocaleDateString("id-ID", {
                 weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC"
             })
@@ -242,15 +256,17 @@ export async function POST(request: NextRequest) {
             teachers.forEach((teacher, idx) => {
                 const att = attendanceMap.get(`${teacher.id}_${dateStr}`)
 
+                const statusNote = att?.status && att.status !== "H" ? (STATUS_LABEL_MAP[att.status] || att.status) : ""
+                const ketCombined = [statusNote, att?.keterangan].filter(Boolean).join(" - ")
                 const row = worksheet.addRow([
                     idx + 1,
-                    teacher.name,
-                    getNipLabel(teacher),
-                    att?.waktuDatang || "",
+                    sanitizeExcelCell(teacher.name),
+                    sanitizeExcelCell(getNipLabel(teacher)),
+                    sanitizeExcelCell(att?.waktuDatang || ""),
                     att?.ttdDatang ? "✓" : "",
-                    att?.waktuPulang || "",
+                    sanitizeExcelCell(att?.waktuPulang || ""),
                     att?.ttdPulang ? "✓" : "",
-                    "" // Ket empty
+                    sanitizeExcelCell(ketCombined)
                 ])
 
                 row.height = 25 // Increase row height for spacing
@@ -305,11 +321,7 @@ export async function POST(request: NextRequest) {
             const year = selectedDate.getUTCFullYear()
             const month = selectedDate.getUTCMonth()
 
-            let startDate = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0))
-            // Special Logic for Jan 2026
-            if (year === 2026 && month === 0) {
-                startDate = new Date(Date.UTC(year, month, 12, 0, 0, 0, 0))
-            }
+            const startDate = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0))
             const queryEndDate = new Date(selectedDate.getTime() + 24 * 60 * 60 * 1000 - 1)
 
             const attendance = await prisma.absensiGuru.findMany({
@@ -319,6 +331,8 @@ export async function POST(request: NextRequest) {
                 select: {
                     userId: true,
                     tanggal: true,
+                    status: true,
+                    keterangan: true,
                     waktuDatang: true,
                     ttdDatang: true,
                     waktuPulang: true,
@@ -326,11 +340,12 @@ export async function POST(request: NextRequest) {
                 }
             })
 
-            const attendanceMap = new Map<string, { waktuDatang: string | null; ttdDatang: string | null; waktuPulang: string | null; ttdPulang: string | null }>()
+            const attendanceMap = new Map<string, { status: string; keterangan: string | null; waktuDatang: string | null; ttdDatang: string | null; waktuPulang: string | null; ttdPulang: string | null }>()
             for (const a of attendance) {
                 attendanceMap.set(`${a.userId}_${formatUTCDateString(a.tanggal)}`, a)
             }
 
+            let createdSheets = 0
             const current = new Date(startDate)
             while (current <= selectedDate) {
                 const day = current.getUTCDay()
@@ -339,8 +354,13 @@ export async function POST(request: NextRequest) {
 
                 if (day !== 0 && day !== 6 && !isHoliday) { // Skip Sunday & Saturday AND Holidays
                     createDailySheet(new Date(current), attendanceMap)
+                    createdSheets++
                 }
                 current.setUTCDate(current.getUTCDate() + 1)
+            }
+            // Guard against corrupt 0-sheet workbook if start of month was all weekends/holidays
+            if (createdSheets === 0) {
+                createDailySheet(selectedDate, attendanceMap)
             }
 
             fileName = `${sanitizeFilename(`absensi-harian-${tanggal}`, "absensi-harian")}.xlsx`
@@ -356,12 +376,15 @@ export async function POST(request: NextRequest) {
 
             const attendance = await prisma.absensiGuru.findMany({
                 where: { tanggal: { gte: startDate, lte: endDate } },
-                select: { userId: true, tanggal: true, ttdDatang: true }
+                select: { userId: true, tanggal: true, status: true, waktuDatang: true, ttdDatang: true }
             })
-            const monthlyAttendanceSet = new Set<string>()
+            const monthlyAttendanceMap = new Map<string, string>()
             for (const a of attendance) {
-                if (a.ttdDatang) {
-                    monthlyAttendanceSet.add(`${a.userId}_${formatUTCDateString(a.tanggal)}`)
+                const key = `${a.userId}_${formatUTCDateString(a.tanggal)}`
+                if (a.status && a.status !== "H") {
+                    monthlyAttendanceMap.set(key, a.status)
+                } else if (a.ttdDatang || a.waktuDatang) {
+                    monthlyAttendanceMap.set(key, "✓")
                 }
             }
             const monthName = startDate.toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" })
@@ -465,13 +488,16 @@ export async function POST(request: NextRequest) {
 
             // Teachers Data
             teachers.forEach((teacher, idx) => {
-                const rowVals: (string | number)[] = [idx + 1, teacher.name]
+                const rowVals: (string | number)[] = [idx + 1, sanitizeExcelCell(teacher.name)]
                 let hadirCount = 0
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`
-                    if (monthlyAttendanceSet.has(`${teacher.id}_${dateStr}`)) {
+                    const mark = monthlyAttendanceMap.get(`${teacher.id}_${dateStr}`)
+                    if (mark === "✓") {
                         rowVals.push("✓")
                         hadirCount++
+                    } else if (mark) {
+                        rowVals.push(mark)
                     } else {
                         rowVals.push("")
                     }

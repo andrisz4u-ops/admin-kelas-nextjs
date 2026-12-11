@@ -27,6 +27,7 @@ export async function GET() {
                 role: true,
                 mapelDiampu: true,
                 nip: true,
+                isActive: true,
                 fotoProfilUrl: true
             },
             orderBy: { role: "asc" }
@@ -73,10 +74,17 @@ export async function POST(request: NextRequest) {
         > = []
 
         for (const account of accounts) {
-            const { id, name, username, password, role, mapelDiampu, nip, fotoProfilUrl } = account
+            const { id, name, username, password, role, mapelDiampu, nip, fotoProfilUrl, isActive } = account
 
             if (!["kepsek", "pengawas", "guru_mapel", "guru"].includes(role)) {
                 continue
+            }
+
+            if (password && typeof password === "string" && password.trim() !== "" && password.trim().length < 6) {
+                return NextResponse.json(
+                    { error: `Password untuk ${name || username || "akun"} minimal harus 6 karakter.` },
+                    { status: 400 }
+                )
             }
 
             let validatedPhoto: string | null | undefined = undefined
@@ -103,10 +111,17 @@ export async function POST(request: NextRequest) {
                 const updateData: Record<string, unknown> = {
                     name,
                     username,
-                    nip
+                    nip: nip ?? null,
+                }
+                if (typeof isActive === "boolean" && !["kepsek", "pengawas", "admin"].includes(existingTarget.role)) {
+                    updateData.isActive = isActive
+                    if (!isActive) {
+                        updateData.tokenVersion = { increment: 1 }
+                    }
                 }
                 if (password && password.trim() !== "") {
                     updateData.password = await bcrypt.hash(password.trim(), 10)
+                    updateData.tokenVersion = { increment: 1 }
                 }
                 if (validatedPhoto !== undefined) {
                     updateData.fotoProfilUrl = validatedPhoto
@@ -149,12 +164,15 @@ export async function POST(request: NextRequest) {
     }
 }
 
-// DELETE permanently remove an account
+// DELETE soft-deactivate an account (preserves AbsensiGuru, NilaiAuditLog & ActivityLog history)
 export async function DELETE(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const { id } = await request.json()
@@ -163,23 +181,39 @@ export async function DELETE(request: NextRequest) {
             return NextResponse.json({ error: "ID akun harus disertakan" }, { status: 400 })
         }
 
-        // Fetch the user to validate
         const user = await prisma.user.findUnique({ where: { id } })
         if (!user) {
             return NextResponse.json({ error: "Akun tidak ditemukan" }, { status: 404 })
         }
 
-        // Protect admin account
-        if (user.username === "admin" || user.role === "admin") {
-            return NextResponse.json({ error: "Akun admin tidak dapat dihapus" }, { status: 403 })
+        if (["admin", "kepsek", "pengawas"].includes(user.role) || user.username === "admin") {
+            return NextResponse.json({ error: "Akun admin, kepala sekolah, dan pengawas tidak dapat dinonaktifkan" }, { status: 403 })
         }
 
-        // Delete the user (cascade will handle activity logs)
-        await prisma.user.delete({ where: { id } })
+        // Soft-deactivate and bump tokenVersion so existing JWTs are revoked while audit & attendance history stays intact
+        await prisma.$transaction([
+            prisma.user.update({
+                where: { id },
+                data: {
+                    isActive: false,
+                    tokenVersion: { increment: 1 },
+                },
+            }),
+            prisma.activityLog.create({
+                data: {
+                    userId: session.user.id,
+                    action: "UPDATE",
+                    details: `Menonaktifkan akun ${user.name} (${user.username}) — riwayat absensi & audit tetap dipertahankan.`,
+                },
+            }),
+        ])
 
-        return NextResponse.json({ success: true, message: `Akun ${user.name} berhasil dihapus` })
+        return NextResponse.json({
+            success: true,
+            message: `Akun ${user.name} berhasil dinonaktifkan (riwayat absensi & audit tetap aman).`,
+        })
     } catch (error) {
-        console.error("Error deleting account:", error)
+        console.error("Error deactivating account:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
 }

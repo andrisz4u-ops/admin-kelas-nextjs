@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { getAcademicYearOptions } from "@/lib/academicYear"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface SubjectStats {
     avg: number
@@ -17,6 +18,7 @@ interface StudentRank {
     nama: string
     avg: number
     gradeCount: number
+    rank?: number
 }
 
 interface StudentDetail {
@@ -34,6 +36,7 @@ interface StudentDetail {
 
 interface AnalyticsData {
     kelas: number
+    kkm?: number
     totalStudents: number
     totalGrades: number
     overallClassAvg: number
@@ -55,10 +58,12 @@ interface AnalyticsData {
 
 export default function AnalitikNilaiPage() {
     const { data: session } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
     const isPengawas = session?.user?.role === "pengawas"
     const isKepsek = session?.user?.role === "kepsek"
-    const canSelectKelas = isAdmin || isPengawas || isKepsek
+    const isGuruMapel = session?.user?.role === "guru_mapel"
+    const canSelectKelas = isAdmin || isPengawas || isKepsek || isGuruMapel
     const userKelas = session?.user?.kelas
 
     const [kelas, setKelas] = useState(userKelas || 1)
@@ -125,17 +130,19 @@ export default function AnalitikNilaiPage() {
         fetchData()
     }, [fetchData])
 
+    const kkm = data?.kkm ?? schoolSettings.kkm ?? 70
+
     const getGradeColor = (value: number) => {
         if (value >= 90) return "text-emerald-600"
         if (value >= 80) return "text-blue-600"
-        if (value >= 70) return "text-amber-600"
+        if (value >= kkm) return "text-amber-600"
         return "text-red-600"
     }
 
     const getGradeBg = (value: number) => {
         if (value >= 90) return "bg-emerald-100 text-emerald-700"
         if (value >= 80) return "bg-blue-100 text-blue-700"
-        if (value >= 70) return "bg-amber-100 text-amber-700"
+        if (value >= kkm) return "bg-amber-100 text-amber-700"
         return "bg-red-100 text-red-700"
     }
 
@@ -224,7 +231,7 @@ export default function AnalitikNilaiPage() {
                 <div className="text-center py-20 text-[var(--accents-5)]">Tidak ada data</div>
             ) : selectedStudent && data.studentDetail ? (
                 /* Student Detail View */
-                <StudentDetailView detail={data.studentDetail} gradeTypes={data.gradeTypes} />
+                <StudentDetailView detail={data.studentDetail} gradeTypes={data.gradeTypes} kkm={kkm} />
             ) : (
                 /* Class Overview */
                 <>
@@ -256,9 +263,9 @@ export default function AnalitikNilaiPage() {
                                 {[
                                     { label: "Sangat Baik (≥90)", count: data.distribution.excellent, color: "bg-emerald-500" },
                                     { label: "Baik (80-89)", count: data.distribution.good, color: "bg-blue-500" },
-                                    { label: "Cukup (70-79)", count: data.distribution.average, color: "bg-amber-500" },
-                                    { label: "Kurang (60-69)", count: data.distribution.belowAverage, color: "bg-orange-500" },
-                                    { label: "Perlu Perhatian (<60)", count: data.distribution.poor, color: "bg-red-500" },
+                                    { label: `Cukup (${kkm}-79)`, count: data.distribution.average, color: "bg-amber-500" },
+                                    { label: `Kurang (${Math.max(0, kkm - 10)}-${kkm - 1})`, count: data.distribution.belowAverage, color: "bg-orange-500" },
+                                    { label: `Perlu Perhatian (<${Math.max(0, kkm - 10)})`, count: data.distribution.poor, color: "bg-red-500" },
                                 ].map((item) => {
                                     const percentage = data.totalGrades > 0 ? Math.round((item.count / data.totalGrades) * 100) : 0
                                     return (
@@ -337,7 +344,7 @@ export default function AnalitikNilaiPage() {
                                         className="flex items-center gap-3 p-3 bg-red-50 rounded-lg hover:bg-red-100 cursor-pointer transition-colors"
                                     >
                                         <span className="w-8 h-8 rounded-full bg-red-200 text-red-700 flex items-center justify-center text-sm font-bold">
-                                            {data.totalStudents - i}
+                                            {student.rank ?? (data.totalStudents - i)}
                                         </span>
                                         <span className="flex-1 text-sm font-medium text-[var(--foreground)] truncate">{student.nama}</span>
                                         <span className={`px-2 py-1 rounded text-sm font-bold ${getGradeBg(student.avg)}`}>
@@ -354,7 +361,7 @@ export default function AnalitikNilaiPage() {
     )
 }
 
-function StudentDetailView({ detail, gradeTypes }: { detail: StudentDetail; gradeTypes: string[] }) {
+function StudentDetailView({ detail, gradeTypes, kkm }: { detail: StudentDetail; gradeTypes: string[]; kkm: number }) {
     return (
         <div className="space-y-6">
             {/* Student Header */}
@@ -398,7 +405,7 @@ function StudentDetailView({ detail, gradeTypes }: { detail: StudentDetail; grad
                                     {gradeTypes.map(type => (
                                         <td key={type} className="px-4 py-3 text-center">
                                             {subj.grades[type] !== undefined ? (
-                                                <span className={subj.grades[type] >= 70 ? "text-emerald-600 font-medium" : "text-red-600 font-medium"}>
+                                                <span className={subj.grades[type] >= kkm ? "text-emerald-600 font-medium" : "text-red-600 font-medium"}>
                                                     {subj.grades[type]}
                                                 </span>
                                             ) : (
@@ -409,7 +416,7 @@ function StudentDetailView({ detail, gradeTypes }: { detail: StudentDetail; grad
                                     <td className="px-4 py-3 text-center">
                                         <span className={`px-2 py-1 rounded text-sm font-bold ${subj.avg >= 90 ? "bg-emerald-100 text-emerald-700" :
                                                 subj.avg >= 80 ? "bg-blue-100 text-blue-700" :
-                                                    subj.avg >= 70 ? "bg-amber-100 text-amber-700" :
+                                                    subj.avg >= kkm ? "bg-amber-100 text-amber-700" :
                                                         "bg-red-100 text-red-700"
                                             }`}>
                                             {subj.avg}
@@ -432,7 +439,7 @@ function StudentDetailView({ detail, gradeTypes }: { detail: StudentDetail; grad
                                 <div
                                     className={`absolute bottom-0 w-full rounded-t-lg transition-all ${subj.avg >= 90 ? "bg-gradient-to-t from-emerald-500 to-emerald-400" :
                                             subj.avg >= 80 ? "bg-gradient-to-t from-blue-500 to-blue-400" :
-                                                subj.avg >= 70 ? "bg-gradient-to-t from-amber-500 to-amber-400" :
+                                                subj.avg >= kkm ? "bg-gradient-to-t from-amber-500 to-amber-400" :
                                                     "bg-gradient-to-t from-red-500 to-red-400"
                                         }`}
                                     style={{ height: `${Math.min(100, Math.max(0, subj.avg))}%` }}

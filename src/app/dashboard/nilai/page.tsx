@@ -3,9 +3,23 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import { getMapelByKelas, isExclusiveMapel, getMapelForGuruMapel } from "@/lib/mapelConfig"
+import { getMapelByKelas, getAllMapelByKelas, isExclusiveMapel, getMapelForGuruMapel } from "@/lib/mapelConfig"
 import { getAcademicYearOptions } from "@/lib/academicYear"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
+import { Modal } from "@/components/ui/Modal"
+
+interface NilaiAuditEntry {
+    id: string
+    mapel: string
+    jenisNilai: string
+    semester: number
+    nilaiLama: number | null
+    nilaiBaru: number
+    action: string
+    createdAt: string
+    user: { name: string; role: string }
+    siswa: { nama: string; nis: string }
+}
 
 interface Siswa {
     id: string
@@ -21,7 +35,7 @@ const jenisNilaiList = ["UH1", "UH2", "UH3", "UTS", "UAS"]
 
 export default function NilaiPage() {
     const { data: session } = useSession()
-    const { settings: schoolSettings } = useSchoolSettings()
+    const { settings: schoolSettings, getMapelDisplayName } = useSchoolSettings()
     const KKM = schoolSettings.kkm || 70
     const isAdmin = session?.user?.role === "admin"
     const isGuruMapel = session?.user?.role === "guru_mapel"
@@ -34,6 +48,7 @@ export default function NilaiPage() {
 
     const [siswa, setSiswa] = useState<Siswa[]>([])
     const [nilai, setNilai] = useState<NilaiData>({})
+    const [initialNilaiIds, setInitialNilaiIds] = useState<Set<string>>(new Set())
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
     const [kelas, setKelas] = useState(userKelas || 1)
@@ -41,6 +56,9 @@ export default function NilaiPage() {
     const [tahunAjaran, setTahunAjaran] = useState("2026/2027")
     const [mapel, setMapel] = useState("")
     const [jenisNilai, setJenisNilai] = useState("")
+    const [showHistoryModal, setShowHistoryModal] = useState(false)
+    const [historyLogs, setHistoryLogs] = useState<NilaiAuditEntry[]>([])
+    const [historyLoading, setHistoryLoading] = useState(false)
 
     const yearOptions = useMemo(() => getAcademicYearOptions(tahunAjaran), [tahunAjaran])
 
@@ -50,9 +68,9 @@ export default function NilaiPage() {
         if (isGuruMapel && userMapelDiampu) {
             return getMapelForGuruMapel(userMapelDiampu)
         }
-        // Admin, Pengawas, Kepsek: all subjects
+        // Admin, Pengawas, Kepsek: all subjects including exclusive (PAI, AKPK)
         if (isAdmin || isPengawas || isKepsek) {
-            return getMapelByKelas(kelas)
+            return getAllMapelByKelas(kelas)
         }
         // Regular guru: all except exclusive subjects (AKPK, PAI)
         return getMapelByKelas(kelas).filter(m => !isExclusiveMapel(m))
@@ -100,14 +118,14 @@ export default function NilaiPage() {
             const siswaData = await siswaRes.json()
             const nilaiData = await nilaiRes.json()
             setSiswa(Array.isArray(siswaData) ? siswaData : [])
-            setNilai(
-                Array.isArray(nilaiData)
-                    ? nilaiData.reduce((acc: NilaiData, n: { siswaId: string; nilai: number }) => {
-                          acc[n.siswaId] = n.nilai
-                          return acc
-                      }, {})
-                    : {}
-            )
+            const loadedMap: NilaiData = Array.isArray(nilaiData)
+                ? nilaiData.reduce((acc: NilaiData, n: { siswaId: string; nilai: number }) => {
+                      acc[n.siswaId] = n.nilai
+                      return acc
+                  }, {})
+                : {}
+            setNilai(loadedMap)
+            setInitialNilaiIds(new Set(Object.keys(loadedMap)))
         } catch {
             toast.error("Gagal memuat data")
         } finally {
@@ -129,9 +147,32 @@ export default function NilaiPage() {
             })
             return
         }
-        const num = parseInt(value, 10)
+        const num = Math.round(parseFloat(value) * 10) / 10
         if (!Number.isNaN(num) && num >= 0 && num <= 100) {
             setNilai((prev) => ({ ...prev, [studentId]: num }))
+        }
+    }
+
+    const fetchHistory = async () => {
+        setShowHistoryModal(true)
+        setHistoryLoading(true)
+        try {
+            const params = new URLSearchParams({
+                kelas: String(kelas),
+                tahunAjaran,
+                limit: "80",
+            })
+            if (mapel) params.set("mapel", mapel)
+            const res = await fetch(`/api/nilai/history?${params}`)
+            if (res.ok) {
+                setHistoryLogs(await res.json())
+            } else {
+                toast.error("Gagal memuat riwayat perubahan nilai")
+            }
+        } catch {
+            toast.error("Gagal memuat riwayat perubahan nilai")
+        } finally {
+            setHistoryLoading(false)
         }
     }
 
@@ -140,18 +181,50 @@ export default function NilaiPage() {
         if (!mapel || !jenisNilai) { toast.error("Pilih mapel dan jenis nilai"); return }
         setSaving(true)
         try {
-            const entries = Object.entries(nilai).filter(([, v]) => !isNaN(v)).map(([siswaId, nilaiValue]) => ({
+            const entries = Object.entries(nilai).filter(([, v]) => !Number.isNaN(v)).map(([siswaId, nilaiValue]) => ({
                 siswaId, mapel, jenisNilai, nilai: nilaiValue, semester, kelas, tahunAjaran
             }))
-            const res = await fetch("/api/nilai", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ entries, semester, kelas, tahunAjaran }),
-            })
-            if (res.ok) toast.success("Nilai berhasil disimpan!")
-            else {
-                const errData = await res.json().catch(() => null)
-                toast.error(errData?.error || "Gagal menyimpan")
+            const clearedIds = Array.from(initialNilaiIds).filter((id) => nilai[id] === undefined)
+
+            if (entries.length === 0 && clearedIds.length === 0) {
+                toast.error("Belum ada nilai yang diisi atau dihapus")
+                return
+            }
+
+            let savedOk = true
+            if (entries.length > 0) {
+                const res = await fetch("/api/nilai", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ entries, semester, kelas, tahunAjaran }),
+                })
+                if (!res.ok) {
+                    savedOk = false
+                    const errData = await res.json().catch(() => null)
+                    toast.error(errData?.error || "Gagal menyimpan")
+                }
+            }
+
+            if (savedOk && clearedIds.length > 0) {
+                const delRes = await fetch("/api/nilai", {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ siswaIds: clearedIds, kelas, tahunAjaran, semester, mapel, jenisNilai }),
+                })
+                if (!delRes.ok) {
+                    savedOk = false
+                    const errData = await delRes.json().catch(() => null)
+                    toast.error(errData?.error || "Gagal menghapus nilai yang dikosongkan")
+                }
+            }
+
+            if (savedOk) {
+                setInitialNilaiIds(new Set(entries.map((e) => e.siswaId)))
+                toast.success(
+                    clearedIds.length > 0
+                        ? `Nilai disimpan (${clearedIds.length} nilai dikosongkan)`
+                        : "Nilai berhasil disimpan!"
+                )
             }
         } catch { toast.error("Terjadi kesalahan") }
         finally { setSaving(false) }
@@ -233,7 +306,7 @@ export default function NilaiPage() {
                             className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none min-w-[150px]"
                         >
                             <option value="">-- Pilih Mapel --</option>
-                            {mapelList.map((m) => (<option key={m} value={m}>{m}</option>))}
+                            {mapelList.map((m) => (<option key={m} value={m}>{getMapelDisplayName(kelas, m)}</option>))}
                         </select>
                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
                             <svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -253,6 +326,14 @@ export default function NilaiPage() {
                             <svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
                         </div>
                     </div>
+
+                    <button
+                        type="button"
+                        onClick={fetchHistory}
+                        className="h-9 px-3 bg-white border border-[var(--border)] text-[var(--foreground)] rounded-md text-sm font-medium hover:bg-[var(--accents-1)] transition-colors"
+                    >
+                        🕒 Riwayat
+                    </button>
 
                     {!isReadOnly && (
                         <button
@@ -306,7 +387,7 @@ export default function NilaiPage() {
                                             <td className="px-4 py-3 text-center">
                                                 <input
                                                     type="number"
-                                                    min="0" max="100"
+                                                    min="0" max="100" step="0.5"
                                                     value={hasNilai ? n : ""}
                                                     disabled={isReadOnly}
                                                     onChange={(e) => handleNilaiChange(s.id, e.target.value)}
@@ -335,6 +416,55 @@ export default function NilaiPage() {
                     </table>
                 </div>
             </div>
+
+            {/* Modal Riwayat Audit Perubahan Nilai */}
+            <Modal
+                isOpen={showHistoryModal}
+                onClose={() => setShowHistoryModal(false)}
+                title={`Riwayat Perubahan Nilai — Kelas ${kelas}`}
+                description={`${mapel ? `Mapel ${mapel}` : "Semua Mapel"} • Tahun Ajaran ${tahunAjaran}`}
+                maxWidth="2xl"
+            >
+                {historyLoading ? (
+                    <div className="py-10 text-center text-sm text-[var(--accents-5)]">Memuat riwayat audit nilai...</div>
+                ) : historyLogs.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-[var(--accents-5)]">Belum ada riwayat perubahan nilai untuk filter ini.</div>
+                ) : (
+                    <div className="max-h-[60vh] overflow-y-auto divide-y divide-[var(--border)]">
+                        {historyLogs.map((log) => (
+                            <div key={log.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
+                                <div>
+                                    <p className="font-semibold text-[var(--foreground)]">
+                                        {log.siswa.nama}{" "}
+                                        <span className="text-xs font-normal text-[var(--accents-5)]">
+                                            ({log.mapel} • {log.jenisNilai} • Sem {log.semester})
+                                        </span>
+                                    </p>
+                                    <p className="text-xs text-[var(--accents-5)]">
+                                        Oleh {log.user.name} • {new Date(log.createdAt).toLocaleString("id-ID")}
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
+                                        log.action === "DELETE"
+                                            ? "bg-red-100 text-red-700"
+                                            : log.action === "CREATE"
+                                                ? "bg-emerald-100 text-emerald-700"
+                                                : "bg-blue-100 text-blue-700"
+                                    }`}>
+                                        {log.action}
+                                    </span>
+                                    <span className="font-mono text-xs font-bold text-[var(--foreground)]">
+                                        {log.action === "DELETE"
+                                            ? `${log.nilaiLama ?? "-"} → dihapus`
+                                            : `${log.nilaiLama ?? "-"} → ${log.nilaiBaru}`}
+                                    </span>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </Modal>
         </div>
     )
 }

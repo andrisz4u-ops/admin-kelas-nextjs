@@ -12,6 +12,8 @@ export async function GET() {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
+        const isAdmin = session.user.role === "admin"
+
         const waliKelas = await prisma.waliKelas.findMany({
             orderBy: { kelas: "asc" },
         })
@@ -19,22 +21,29 @@ export async function GET() {
         const users = await prisma.user.findMany({
             where: { role: "guru" },
             select: {
+                id: true,
                 username: true,
                 kelas: true,
                 fotoProfilUrl: true
             }
         })
 
-        // Combine data
+        // Combine data — expose username only to admin, never dump raw multi-MB base64 strings
         const combined = [1, 2, 3, 4, 5, 6].map(k => {
             const info = waliKelas.find(w => w.kelas === k)
             const user = users.find(u => u.kelas === k)
+            const avatarUrl = user?.fotoProfilUrl
+                ? user.fotoProfilUrl.startsWith("data:")
+                    ? `/api/avatar?userId=${user.id}`
+                    : user.fotoProfilUrl
+                : ""
+
             return {
                 kelas: k,
                 nama: info?.nama || "",
                 nip: info?.nip || "",
-                username: user?.username || `guru${k}`,
-                fotoProfilUrl: user?.fotoProfilUrl || ""
+                ...(isAdmin ? { username: user?.username || `guru${k}` } : {}),
+                fotoProfilUrl: avatarUrl
             }
         })
 

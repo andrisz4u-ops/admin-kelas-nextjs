@@ -27,6 +27,7 @@ export interface SchoolSettings {
     kepalaSekolah: string | null
     nipKepsek: string | null
     tahunAjaran: string
+    semesterAktif?: number
 }
 
 export interface WaliKelasInfo {

@@ -18,11 +18,15 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
+        const kelas = parseInt(searchParams.get("kelas") || String(session.user.kelas || 5), 10)
         const tanggal = searchParams.get("tanggal")
 
         if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
+
+        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+            return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat absensi kelas Anda sendiri." }, { status: 403 })
         }
 
         if (!tanggal) {

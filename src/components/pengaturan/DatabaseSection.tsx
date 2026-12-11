@@ -44,9 +44,73 @@ export function DatabaseSection({
                 a.click()
                 URL.revokeObjectURL(url)
                 toast.success("Backup berhasil diunduh!")
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal membuat backup")
             }
         } catch {
             toast.error("Gagal membuat backup")
+        }
+    }
+
+    const [restorePayload, setRestorePayload] = useState<Record<string, unknown> | null>(null)
+    const [restorePreview, setRestorePreview] = useState<{ version: string; exportDate: string | null; counts: Record<string, number> } | null>(null)
+    const [restoring, setRestoring] = useState(false)
+
+    const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0]
+        e.target.value = ""
+        if (!file) return
+        if (!file.name.toLowerCase().endsWith(".json")) {
+            toast.error("File backup harus berformat .json")
+            return
+        }
+        if (file.size > 15 * 1024 * 1024) {
+            toast.error("Ukuran file backup maksimal 15 MB")
+            return
+        }
+        try {
+            const text = await file.text()
+            const parsed = JSON.parse(text)
+            const res = await fetch("/api/settings/database", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "restore-backup", backupPayload: parsed, dryRun: true }),
+            })
+            const result = await res.json()
+            if (res.ok && result.preview) {
+                setRestorePayload(parsed)
+                setRestorePreview(result.preview)
+            } else {
+                toast.error(result.error || "File backup tidak valid")
+            }
+        } catch {
+            toast.error("Gagal membaca file JSON backup")
+        }
+    }
+
+    const executeRestore = async () => {
+        if (!restorePayload) return
+        setRestoring(true)
+        try {
+            const res = await fetch("/api/settings/database", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "restore-backup", backupPayload: restorePayload, dryRun: false }),
+            })
+            const result = await res.json()
+            if (res.ok) {
+                toast.success(result.message || "Restore backup berhasil!")
+                setRestorePayload(null)
+                setRestorePreview(null)
+                fetchDbInfo()
+            } else {
+                toast.error(result.error || "Restore backup gagal")
+            }
+        } catch {
+            toast.error("Terjadi kesalahan saat memulihkan backup")
+        } finally {
+            setRestoring(false)
         }
     }
 
@@ -120,16 +184,70 @@ export function DatabaseSection({
                             </div>
                         ) : null}
 
-                        {/* Backup Section */}
-                        <div className="p-5 bg-blue-50 rounded-xl border border-blue-200 mb-4">
-                            <h3 className="font-semibold text-blue-900 mb-2">💾 Export Backup</h3>
-                            <p className="text-sm text-blue-700 mb-3">Unduh semua data sebagai file JSON</p>
-                            <button
-                                onClick={handleExportBackup}
-                                className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700"
-                            >
-                                Download Backup
-                            </button>
+                        {/* Backup & Restore Section */}
+                        <div className="p-5 bg-blue-50 rounded-xl border border-blue-200 mb-4 space-y-3">
+                            <div>
+                                <h3 className="font-semibold text-blue-900 mb-1">💾 Backup & Restore Database</h3>
+                                <p className="text-sm text-blue-700">
+                                    Unduh seluruh 17 tabel database ke JSON, atau pulihkan data dari file backup (mode aman non-destruktif, tidak menimpa akun user).
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap gap-3">
+                                <button
+                                    type="button"
+                                    onClick={handleExportBackup}
+                                    className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700"
+                                >
+                                    ⬇️ Download Backup (.json)
+                                </button>
+                                <label className="px-4 py-2 bg-white border border-blue-300 text-blue-800 rounded-lg text-sm font-medium hover:bg-blue-100 cursor-pointer">
+                                    ⬆️ Pilih File Restore (.json)
+                                    <input
+                                        type="file"
+                                        accept=".json,application/json"
+                                        onChange={handleSelectRestoreFile}
+                                        className="hidden"
+                                    />
+                                </label>
+                            </div>
+                            {restorePreview && (
+                                <div className="p-4 bg-white rounded-lg border border-blue-300 space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <p className="text-sm font-bold text-blue-900">
+                                            Pratinjau Backup (v{restorePreview.version})
+                                        </p>
+                                        <span className="text-xs text-gray-500">
+                                            {restorePreview.exportDate ? new Date(restorePreview.exportDate).toLocaleString("id-ID") : "-"}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 text-xs">
+                                        {Object.entries(restorePreview.counts).map(([k, v]) => (
+                                            <div key={k} className="p-2 bg-gray-50 rounded text-center border border-gray-100">
+                                                <div className="font-bold text-gray-900">{v}</div>
+                                                <div className="text-gray-500 truncate">{k}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div className="flex justify-end gap-2">
+                                        <button
+                                            type="button"
+                                            disabled={restoring}
+                                            onClick={() => { setRestorePayload(null); setRestorePreview(null) }}
+                                            className="px-3 py-1.5 text-xs font-medium bg-gray-100 text-gray-700 rounded hover:bg-gray-200"
+                                        >
+                                            Batal
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={restoring}
+                                            onClick={executeRestore}
+                                            className="px-4 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50"
+                                        >
+                                            {restoring ? "Memulihkan..." : "✓ Jalankan Restore Aman"}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         {/* Naik Kelas Link */}
@@ -143,24 +261,6 @@ export function DatabaseSection({
                                 className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700"
                             >
                                 Buka Menu Kenaikan Kelas →
-                            </button>
-                        </div>
-
-                        {/* Maintenance Tools */}
-                        <div className="p-5 bg-purple-50 rounded-xl border border-purple-200 mb-4">
-                            <h3 className="font-semibold text-purple-900 mb-2">🧹 Pembersihan Data</h3>
-                            <p className="text-sm text-purple-700 mb-3">Hapus akun guru/user yang ganda (duplikat nama).</p>
-                            <button
-                                onClick={() =>
-                                    handleDbAction(
-                                        "clean-duplicate-users",
-                                        "Sistem akan mencari user dengan nama sama dan menghapus duplikatnya secara otomatis.\n\nLanjutkan?"
-                                    )
-                                }
-                                disabled={saving}
-                                className="px-4 py-2 bg-purple-600 text-white rounded-lg text-sm font-medium hover:bg-purple-700 disabled:opacity-50"
-                            >
-                                {saving ? "Memproses..." : "Bersihkan User Ganda"}
                             </button>
                         </div>
 

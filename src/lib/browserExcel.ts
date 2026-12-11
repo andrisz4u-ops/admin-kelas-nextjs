@@ -81,6 +81,163 @@ export async function exportJsonToExcel(params: {
 }
 
 /**
+ * Exports an official Leger Nilai (Kop Surat + All Subjects + Ranking + KKM Status + Signatures).
+ */
+export async function exportLegerNilaiToExcel(params: {
+    namaSekolah: string
+    alamatSekolah: string
+    kabupaten: string
+    kecamatan: string
+    kepalaSekolah: string
+    nipKepsek: string
+    waliNama?: string
+    waliNip?: string
+    kelas: number
+    semester: number
+    tahunAjaran: string
+    kkm: number
+    mapelList: Array<{ code: string; label: string }>
+    rows: Array<{
+        nis: string
+        nama: string
+        mapelAverages: Record<string, number>
+        overallAverage: number
+    }>
+}): Promise<void> {
+    const ExcelJSModule = await import("exceljs")
+    const WorkbookCtor = ExcelJSModule.default?.Workbook || ExcelJSModule.Workbook
+    const workbook = new WorkbookCtor()
+    const ws = workbook.addWorksheet(`Leger Kelas ${params.kelas} Sem ${params.semester}`, {
+        pageSetup: { orientation: "landscape", paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+    })
+
+    const totalCols = params.mapelList.length + 6 // No, NIS, Nama, ...mapel, Rata2, Rank, Ket
+
+    // Kop Surat
+    const kopLines = [
+        { text: `PEMERINTAH KABUPATEN ${(params.kabupaten || "PURWAKARTA").toUpperCase()}`, size: 11, bold: true },
+        { text: "DINAS PENDIDIKAN", size: 11, bold: true },
+        { text: (params.namaSekolah || "SEKOLAH DASAR").toUpperCase(), size: 13, bold: true },
+        { text: `Alamat: ${params.alamatSekolah || "-"}`, size: 9, bold: false, italic: true },
+        { text: "", size: 8, bold: false },
+        { text: `LEGER NILAI SISWA KELAS ${params.kelas} — SEMESTER ${params.semester} TAHUN AJARAN ${params.tahunAjaran}`, size: 11, bold: true },
+    ]
+    kopLines.forEach((line, i) => {
+        const r = ws.addRow([line.text])
+        ws.mergeCells(r.number, 1, r.number, totalCols)
+        r.font = { name: "Arial", size: line.size, bold: line.bold, italic: Boolean(line.italic) }
+        r.alignment = { horizontal: "center", vertical: "middle" }
+        if (i === 3) {
+            r.getCell(1).border = { bottom: { style: "double" } }
+        }
+    })
+    ws.addRow([])
+
+    // Compute rankings (only for students with grades)
+    const sortedScores = params.rows
+        .filter((r) => Object.keys(r.mapelAverages).length > 0)
+        .map((r) => r.overallAverage)
+        .sort((a, b) => b - a)
+
+    // Column widths
+    const widths = [5, 14, 28, ...params.mapelList.map(() => 9), 10, 8, 14]
+    ws.columns = widths.map((w) => ({ width: w }))
+
+    // Table Header
+    const headerVals = [
+        "No",
+        "NIS",
+        "Nama Siswa",
+        ...params.mapelList.map((m) => sanitizeExcelCell(m.label)),
+        "Rata-rata",
+        "Peringkat",
+        `Status (KKM ${params.kkm})`,
+    ]
+    const hRow = ws.addRow(headerVals)
+    hRow.font = { name: "Arial", size: 9, bold: true, color: { argb: "FFFFFFFF" } }
+    hRow.alignment = { horizontal: "center", vertical: "middle", wrapText: true }
+    hRow.height = 28
+    hRow.eachCell((cell) => {
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E3A8A" } }
+        cell.border = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } }
+    })
+
+    // Data Rows
+    params.rows.forEach((s, idx) => {
+        const hasGrades = Object.keys(s.mapelAverages).length > 0
+        const rank = hasGrades ? sortedScores.indexOf(s.overallAverage) + 1 : "-"
+        const status = hasGrades ? (s.overallAverage >= params.kkm ? "Tuntas" : "Belum Tuntas") : "-"
+
+        const vals: (string | number)[] = [
+            idx + 1,
+            sanitizeExcelCell(s.nis),
+            sanitizeExcelCell(s.nama),
+            ...params.mapelList.map((m) => (s.mapelAverages[m.code] !== undefined ? s.mapelAverages[m.code] : "-")),
+            hasGrades ? s.overallAverage : "-",
+            rank,
+            status,
+        ]
+        const row = ws.addRow(vals)
+        row.font = { name: "Arial", size: 9 }
+        row.eachCell((cell, colNum) => {
+            cell.border = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } }
+            cell.alignment = { horizontal: colNum === 3 ? "left" : "center", vertical: "middle" }
+            if (colNum > 3 && colNum <= 3 + params.mapelList.length && typeof cell.value === "number" && cell.value < params.kkm) {
+                cell.font = { name: "Arial", size: 9, bold: true, color: { argb: "FFDC2626" } }
+            }
+        })
+    })
+
+    // Signatures
+    ws.addRow([])
+    const todayStr = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })
+    const rightCol = Math.max(4, totalCols - 3)
+
+    const s1 = ws.addRow(new Array(totalCols).fill(""))
+    s1.getCell(1).value = "Mengetahui,"
+    ws.mergeCells(s1.number, 1, s1.number, 3)
+    s1.getCell(1).alignment = { horizontal: "center" }
+    s1.getCell(rightCol).value = `${params.kecamatan || "Wanayasa"}, ${todayStr}`
+    ws.mergeCells(s1.number, rightCol, s1.number, totalCols)
+    s1.getCell(rightCol).alignment = { horizontal: "center" }
+
+    const s2 = ws.addRow(new Array(totalCols).fill(""))
+    s2.getCell(1).value = "Kepala Sekolah"
+    ws.mergeCells(s2.number, 1, s2.number, 3)
+    s2.getCell(1).alignment = { horizontal: "center" }
+    s2.getCell(1).font = { bold: true }
+    s2.getCell(rightCol).value = `Wali Kelas ${params.kelas}`
+    ws.mergeCells(s2.number, rightCol, s2.number, totalCols)
+    s2.getCell(rightCol).alignment = { horizontal: "center" }
+    s2.getCell(rightCol).font = { bold: true }
+
+    ws.addRow([])
+    ws.addRow([])
+    ws.addRow([])
+
+    const sName = ws.addRow(new Array(totalCols).fill(""))
+    sName.getCell(1).value = sanitizeExcelCell(params.kepalaSekolah || "........................")
+    ws.mergeCells(sName.number, 1, sName.number, 3)
+    sName.getCell(1).alignment = { horizontal: "center" }
+    sName.getCell(1).font = { bold: true, underline: true }
+    sName.getCell(rightCol).value = sanitizeExcelCell(params.waliNama || "........................")
+    ws.mergeCells(sName.number, rightCol, sName.number, totalCols)
+    sName.getCell(rightCol).alignment = { horizontal: "center" }
+    sName.getCell(rightCol).font = { bold: true, underline: true }
+
+    const sNip = ws.addRow(new Array(totalCols).fill(""))
+    sNip.getCell(1).value = params.nipKepsek ? `NIP. ${params.nipKepsek}` : "NIP. -"
+    ws.mergeCells(sNip.number, 1, sNip.number, 3)
+    sNip.getCell(1).alignment = { horizontal: "center" }
+    sNip.getCell(rightCol).value = params.waliNip ? `NIP. ${params.waliNip}` : "NIP. -"
+    ws.mergeCells(sNip.number, rightCol, sNip.number, totalCols)
+    sNip.getCell(rightCol).alignment = { horizontal: "center" }
+
+    const safeYear = params.tahunAjaran.replace(/\//g, "-")
+    await downloadWorkbook(workbook, `Leger_Nilai_Kelas${params.kelas}_${safeYear}_Sem${params.semester}.xlsx`)
+}
+
+/**
  * Reads an uploaded .xlsx ArrayBuffer into a 2D array of strings using lazy-loaded ExcelJS.
  */
 export async function readExcelRowsFromBuffer(arrayBuffer: ArrayBuffer): Promise<string[][]> {

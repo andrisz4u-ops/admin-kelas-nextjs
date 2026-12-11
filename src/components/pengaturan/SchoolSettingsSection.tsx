@@ -94,6 +94,12 @@ export function SchoolSettingsSection({
                                 value={school.namaSekolah}
                                 onChange={(v) => setSchool({ ...school, namaSekolah: v })}
                             />
+                            <Field
+                                label="NPSN (Nomor Pokok Sekolah Nasional)"
+                                value={school.npsn || ""}
+                                onChange={(v) => setSchool({ ...school, npsn: v })}
+                                placeholder="Contoh: 20217500"
+                            />
                             <div>
                                 <label className="block text-sm font-medium text-[var(--foreground)] mb-2">
                                     Tahun Ajaran
@@ -189,6 +195,55 @@ export function SchoolSettingsSection({
                                     onChange={(v) => setSchool({ ...school, alamatSekolah: v })}
                                     placeholder="Kp. ..., Desa ..., Kec. ..., Kab. ..."
                                 />
+                            </div>
+                            <div className="md:col-span-2 p-4 rounded-xl bg-[var(--accents-1)] border border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                <div className="flex items-center gap-3">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                        src={school.logoSekolahUrl || "/logo-sekolah.png"}
+                                        alt="Logo Sekolah"
+                                        className="w-12 h-12 rounded-lg bg-white border border-[var(--border)] object-contain p-1"
+                                    />
+                                    <div>
+                                        <p className="text-sm font-semibold text-[var(--foreground)]">Logo Sekolah</p>
+                                        <p className="text-xs text-[var(--accents-5)]">Format PNG/JPG/WebP (maks 500 KB), tampil di Login & Sidebar</p>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <label className="px-3 py-1.5 bg-white border border-[var(--border)] rounded-lg text-xs font-medium text-[var(--foreground)] hover:bg-gray-50 cursor-pointer">
+                                        Ganti Logo
+                                        <input
+                                            type="file"
+                                            accept="image/png,image/jpeg,image/webp"
+                                            className="hidden"
+                                            onChange={(e) => {
+                                                const file = e.target.files?.[0]
+                                                e.target.value = ""
+                                                if (!file) return
+                                                if (file.size > 500 * 1024) {
+                                                    toast.error("Ukuran logo maksimal 500 KB")
+                                                    return
+                                                }
+                                                const reader = new FileReader()
+                                                reader.onload = () => {
+                                                    if (typeof reader.result === "string") {
+                                                        setSchool((prev) => ({ ...prev, logoSekolahUrl: reader.result as string }))
+                                                    }
+                                                }
+                                                reader.readAsDataURL(file)
+                                            }}
+                                        />
+                                    </label>
+                                    {school.logoSekolahUrl && school.logoSekolahUrl !== "/logo-sekolah.png" && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setSchool((prev) => ({ ...prev, logoSekolahUrl: "/logo-sekolah.png" }))}
+                                            className="px-3 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100"
+                                        >
+                                            Reset Default
+                                        </button>
+                                    )}
+                                </div>
                             </div>
                         </div>
 

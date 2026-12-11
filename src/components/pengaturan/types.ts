@@ -1,10 +1,13 @@
 export interface SchoolSettings {
     namaSekolah: string
+    npsn?: string
     alamatSekolah?: string
     kabupaten?: string
     kecamatan?: string
     kepalaSekolah: string
     nipKepsek: string
+    logoSekolahUrl?: string
+    logoPemdaUrl?: string
     tahunAjaran: string
     semesterAktif: number
     kkm?: number

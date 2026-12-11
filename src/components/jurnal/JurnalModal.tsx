@@ -50,7 +50,9 @@ export function JurnalModal({
     })
 
     const [loading, setLoading] = useState(false)
-    const [customMapel, setCustomMapel] = useState(false)
+    const [customMapel, setCustomMapel] = useState<boolean>(
+        () => !isModePAI && !!jurnal?.mapel && !mapelList.includes(jurnal.mapel)
+    )
 
     const dayName = useMemo(() => {
         const [y, m, d] = form.tanggal.split("-").map(Number)
@@ -139,7 +141,7 @@ export function JurnalModal({
             const payload = {
                 ...form,
                 kelas: effectiveKelas,
-                metode: "-",
+                metode: jurnal?.metode || "-",
                 kategori: isAgenda ? "AGENDA" : "KBM",
                 jmlHadir: hadir,
                 jmlTdkHadir: tdkHadir,

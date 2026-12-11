@@ -6,9 +6,9 @@ interface RateLimitRecord {
 // In-memory token bucket / sliding window cache
 const ipCache = new Map<string, RateLimitRecord>()
 
-// Cleanup interval every 5 minutes to prevent memory leaks
+// Cleanup interval every 5 minutes to prevent memory leaks (unref so CLI/tests exit cleanly)
 if (typeof setInterval !== "undefined") {
-    setInterval(() => {
+    const timer = setInterval(() => {
         const now = Date.now()
         for (const [key, record] of ipCache.entries()) {
             if (now > record.resetTime) {
@@ -16,6 +16,9 @@ if (typeof setInterval !== "undefined") {
             }
         }
     }, 5 * 60 * 1000)
+    if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
+        timer.unref()
+    }
 }
 
 export interface RateLimitOptions {

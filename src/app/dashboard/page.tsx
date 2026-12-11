@@ -5,15 +5,10 @@ import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { useState, useEffect } from "react"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { getWIBDateString } from "@/lib/dateUtils"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 export const dynamic = 'force-dynamic'
-
-interface SchoolInfo {
-    namaSekolah: string
-    kepalaSekolah: string
-    nipKepsek: string
-    tahunAjaran: string
-}
 
 interface WaliKelas {
     kelas?: number
@@ -48,7 +43,8 @@ export default function DashboardPage() {
         }
     }, [isKepsek, isPengawas, router])
 
-    const [schoolInfo, setSchoolInfo] = useState<SchoolInfo | null>(null)
+    const { settings: schoolSettings } = useSchoolSettings()
+    const kkm = schoolSettings.kkm || 70
     const [myWaliInfo, setMyWaliInfo] = useState<WaliKelas | null>(null)
     const [classSummary, setClassSummary] = useState<ClassSummary[]>([])
     const [stats, setStats] = useState({
@@ -61,12 +57,7 @@ export default function DashboardPage() {
     useEffect(() => {
         const fetchDashboardData = async () => {
             try {
-                // Fetch school info
-                const schoolRes = await fetch("/api/settings/school")
-                if (schoolRes.ok) {
-                    const data = await schoolRes.json()
-                    setSchoolInfo(data)
-                }
+                if (isKepsek || isPengawas) return
 
                 // Fetch current wali info (if teacher)
                 if (userKelas) {
@@ -95,11 +86,7 @@ export default function DashboardPage() {
                 } else if (userKelas) {
                     // Guru uses individual class APIs
                     const kelasQuery = `?kelas=${userKelas}`
-                    const d = new Date()
-                    const year = d.getFullYear()
-                    const month = String(d.getMonth() + 1).padStart(2, '0')
-                    const day = String(d.getDate()).padStart(2, '0')
-                    const today = `${year}-${month}-${day}`
+                    const today = getWIBDateString()
 
                     const [siswaRes, jurnalRes, absensiRes] = await Promise.all([
                         fetch(`/api/siswa${kelasQuery}`),
@@ -139,7 +126,7 @@ export default function DashboardPage() {
             }
         }
         if (session) fetchDashboardData()
-    }, [session, userKelas, isAdmin, isGuruMapel])
+    }, [session, userKelas, isAdmin, isGuruMapel, isKepsek, isPengawas])
 
     const quickActions = isAdmin ? [
         { href: "/dashboard/siswa", icon: "👥", label: "Data Siswa", desc: "Kelola semua siswa" },
@@ -165,7 +152,7 @@ export default function DashboardPage() {
                         Selamat Datang, {welcomeName?.split(' ')[0]}! 👋
                     </h1>
                     <p className="text-sm sm:text-base text-[var(--accents-5)] mt-1">
-                        {schoolInfo?.namaSekolah || "SDN 2 Nangerang"} • Tahun Ajaran {schoolInfo?.tahunAjaran || getDefaultAcademicYear()}
+                        {schoolSettings.namaSekolah} • Tahun Ajaran {schoolSettings.tahunAjaran || getDefaultAcademicYear()}
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -203,7 +190,7 @@ export default function DashboardPage() {
                 <StatCard
                     icon="book-open"
                     value={stats.jurnal}
-                    label={isAdmin ? "Jurnal Bulan Ini" : "Total Jurnal"}
+                    label={isAdmin || isGuruMapel ? "Jurnal Bulan Ini" : "Total Jurnal"}
                     color="purple"
                 />
             </div>
@@ -267,7 +254,7 @@ export default function DashboardPage() {
                                                 <span className="text-purple-600 font-medium">{cs.jurnalBulanIni}</span>
                                             </td>
                                             <td className="px-4 py-3 text-center">
-                                                <span className={`font-bold ${cs.rataRataNilai >= 75 ? 'text-emerald-600' : cs.rataRataNilai >= 60 ? 'text-amber-600' : 'text-red-600'}`}>
+                                                <span className={`font-bold ${cs.rataRataNilai >= Math.min(90, kkm + 10) ? 'text-emerald-600' : cs.rataRataNilai >= kkm ? 'text-amber-600' : 'text-red-600'}`}>
                                                     {cs.rataRataNilai || '-'}
                                                 </span>
                                             </td>
@@ -362,7 +349,7 @@ export default function DashboardPage() {
                         </div>
                         <div className="flex-1 min-w-0">
                             <p className="text-[10px] font-semibold text-[var(--accents-5)] uppercase tracking-wider">Kepala Sekolah</p>
-                            <p className="text-sm font-medium text-[var(--foreground)] truncate">{schoolInfo?.kepalaSekolah || "-"}</p>
+                            <p className="text-sm font-medium text-[var(--foreground)] truncate">{schoolSettings.kepalaSekolah || "-"}</p>
                         </div>
                     </div>
                     {/* Wali Kelas / Role */}
@@ -386,7 +373,7 @@ export default function DashboardPage() {
                         </div>
                         <div className="flex-1 min-w-0">
                             <p className="text-[10px] font-semibold text-[var(--accents-5)] uppercase tracking-wider">Tahun Ajaran</p>
-                            <p className="text-sm font-medium text-[var(--foreground)] truncate">{schoolInfo?.tahunAjaran || getDefaultAcademicYear()}</p>
+                            <p className="text-sm font-medium text-[var(--foreground)] truncate">{schoolSettings.tahunAjaran || getDefaultAcademicYear()}</p>
                         </div>
                     </div>
                 </div>

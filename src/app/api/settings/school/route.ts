@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { validateProfilePhotoUrl } from "@/lib/security"
 
 const DEFAULT_SCHOOL_NAME = "SDN 2 Nangerang"
 const DEFAULT_ALAMAT = "Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174"
@@ -21,9 +22,11 @@ export async function GET() {
             return NextResponse.json({
                 id: settings?.id || "main",
                 namaSekolah: settings?.namaSekolah || DEFAULT_SCHOOL_NAME,
+                npsn: settings?.npsn || "",
                 alamatSekolah: settings?.alamatSekolah || DEFAULT_ALAMAT,
                 kabupaten: settings?.kabupaten || DEFAULT_KABUPATEN,
                 kecamatan: settings?.kecamatan || DEFAULT_KECAMATAN,
+                logoSekolahUrl: settings?.logoSekolahUrl || "/logo-sekolah.png",
                 tahunAjaran: settings?.tahunAjaran || defaultYear,
                 semesterAktif: settings?.semesterAktif || 1,
                 kkm: settings?.kkm ?? DEFAULT_KKM,
@@ -41,11 +44,14 @@ export async function GET() {
         return NextResponse.json({
             id: settings?.id || "main",
             namaSekolah: settings?.namaSekolah || DEFAULT_SCHOOL_NAME,
+            npsn: settings?.npsn || "",
             alamatSekolah: settings?.alamatSekolah || DEFAULT_ALAMAT,
             kabupaten: settings?.kabupaten || DEFAULT_KABUPATEN,
             kecamatan: settings?.kecamatan || DEFAULT_KECAMATAN,
             kepalaSekolah: settings?.kepalaSekolah || kepsekUser?.name || "",
             nipKepsek: settings?.nipKepsek || kepsekUser?.nip || "",
+            logoSekolahUrl: settings?.logoSekolahUrl || "/logo-sekolah.png",
+            logoPemdaUrl: settings?.logoPemdaUrl || "",
             tahunAjaran: settings?.tahunAjaran || defaultYear,
             semesterAktif: settings?.semesterAktif || 1,
             kkm: settings?.kkm ?? DEFAULT_KKM,
@@ -90,6 +96,25 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: "KKM harus bilangan bulat antara 1 sampai 100." }, { status: 400 })
         }
 
+        let validatedLogoSekolah: string | null | undefined = undefined
+        if (body.logoSekolahUrl !== undefined) {
+            const check = validateProfilePhotoUrl(body.logoSekolahUrl)
+            if (!check.valid) {
+                return NextResponse.json({ error: `Logo sekolah tidak valid: ${check.error}` }, { status: 400 })
+            }
+            validatedLogoSekolah = check.normalized
+        }
+
+        let validatedLogoPemda: string | null | undefined = undefined
+        if (body.logoPemdaUrl !== undefined) {
+            const check = validateProfilePhotoUrl(body.logoPemdaUrl)
+            if (!check.valid) {
+                return NextResponse.json({ error: `Logo Pemda tidak valid: ${check.error}` }, { status: 400 })
+            }
+            validatedLogoPemda = check.normalized
+        }
+
+        const npsn = typeof body.npsn === "string" ? body.npsn.trim().slice(0, 30) : null
         const alamatSekolah = typeof body.alamatSekolah === "string" ? body.alamatSekolah.trim().slice(0, 300) : null
         const kabupaten = typeof body.kabupaten === "string" ? body.kabupaten.trim().slice(0, 100) : null
         const kecamatan = typeof body.kecamatan === "string" ? body.kecamatan.trim().slice(0, 100) : null
@@ -98,11 +123,14 @@ export async function POST(request: Request) {
 
         const payload = {
             namaSekolah,
+            npsn: npsn || null,
             alamatSekolah: alamatSekolah || DEFAULT_ALAMAT,
             kabupaten: kabupaten || DEFAULT_KABUPATEN,
             kecamatan: kecamatan || DEFAULT_KECAMATAN,
             kepalaSekolah,
             nipKepsek,
+            ...(validatedLogoSekolah !== undefined ? { logoSekolahUrl: validatedLogoSekolah } : {}),
+            ...(validatedLogoPemda !== undefined ? { logoPemdaUrl: validatedLogoPemda } : {}),
             tahunAjaran,
             semesterAktif: parsedSemester,
             kkm: parsedKkm,

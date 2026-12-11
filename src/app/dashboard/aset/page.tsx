@@ -632,6 +632,28 @@ export default function AsetPage() {
                                     />
                                 </div>
                             </div>
+                            <div className="grid grid-cols-2 gap-4">
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Nilai Saat Ini / Unit (Rp)</label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        value={formData.nilaiPerUnit}
+                                        onChange={(e) => setFormData({ ...formData, nilaiPerUnit: e.target.value })}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                                        placeholder="Opsional"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Tanggal Beli</label>
+                                    <input
+                                        type="date"
+                                        value={formData.tanggalBeli}
+                                        onChange={(e) => setFormData({ ...formData, tanggalBeli: e.target.value })}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                                    />
+                                </div>
+                            </div>
                             <div>
                                 <label className="block text-sm font-medium text-gray-700 mb-1">Keterangan</label>
                                 <textarea

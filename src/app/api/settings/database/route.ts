@@ -85,7 +85,8 @@ export async function POST(request: NextRequest) {
             }, { status: 429 })
         }
 
-        const { action, options } = await request.json()
+        const body = await request.json()
+        const { action, options } = body
 
         switch (action) {
             case "reset-absensi": {
@@ -180,7 +181,7 @@ export async function POST(request: NextRequest) {
             }
 
             case "export-backup": {
-                // Export all data as comprehensive JSON backup
+                // Export all 17 models as comprehensive JSON backup (v2.1)
                 const [
                     siswa,
                     absensi,
@@ -196,6 +197,8 @@ export async function POST(request: NextRequest) {
                     riwayatKelas,
                     jadwalPelajaran,
                     nilaiAuditLog,
+                    absensiGuru,
+                    activityLog,
                     users,
                 ] = await Promise.all([
                     prisma.siswa.findMany(),
@@ -212,6 +215,8 @@ export async function POST(request: NextRequest) {
                     prisma.riwayatKelas.findMany(),
                     prisma.jadwalPelajaran.findMany(),
                     prisma.nilaiAuditLog.findMany(),
+                    prisma.absensiGuru.findMany(),
+                    prisma.activityLog.findMany({ orderBy: { createdAt: "desc" }, take: 5000 }),
                     prisma.user.findMany({
                         select: {
                             id: true,
@@ -221,6 +226,7 @@ export async function POST(request: NextRequest) {
                             role: true,
                             kelas: true,
                             mapelDiampu: true,
+                            isActive: true,
                             createdAt: true,
                         },
                     }),
@@ -229,7 +235,7 @@ export async function POST(request: NextRequest) {
                 const backup = {
                     appName: `Administrasi Wali Kelas ${schoolSettings?.namaSekolah || "SDN 2 Nangerang"}`,
                     exportDate: new Date().toISOString(),
-                    version: "2.0",
+                    version: "2.1",
                     summary: {
                         totalSiswa: siswa.length,
                         totalAbsensi: absensi.length,
@@ -241,6 +247,8 @@ export async function POST(request: NextRequest) {
                         totalRiwayatKelas: riwayatKelas.length,
                         totalJadwal: jadwalPelajaran.length,
                         totalAuditNilai: nilaiAuditLog.length,
+                        totalAbsensiGuru: absensiGuru.length,
+                        totalActivityLog: activityLog.length,
                         totalUser: users.length,
                     },
                     data: {
@@ -258,6 +266,8 @@ export async function POST(request: NextRequest) {
                         riwayatKelas,
                         jadwalPelajaran,
                         nilaiAuditLog,
+                        absensiGuru,
+                        activityLog,
                         users,
                     },
                 }
@@ -267,13 +277,351 @@ export async function POST(request: NextRequest) {
                         data: {
                             userId: session.user.id,
                             action: "EXPORT_BACKUP",
-                            details: `Admin berhasil mengunduh backup database komprehensif.`,
+                            details: `Admin mengunduh backup database komprehensif v2.1 (17 tabel).`,
                             metadata: JSON.stringify(backup.summary),
                         },
                     })
                 }
 
                 return NextResponse.json(backup)
+            }
+
+            case "restore-backup": {
+                const { backupPayload, dryRun } = body as {
+                    backupPayload?: { version?: string; exportDate?: string; data?: Record<string, unknown> }
+                    dryRun?: boolean
+                }
+
+                if (!backupPayload || typeof backupPayload !== "object" || !backupPayload.data || typeof backupPayload.data !== "object") {
+                    return NextResponse.json({ error: "Format file backup JSON tidak valid (objek 'data' tidak ditemukan)." }, { status: 400 })
+                }
+
+                const d = backupPayload.data
+                const arr = (k: string) => (Array.isArray(d[k]) ? (d[k] as Record<string, unknown>[]) : [])
+                const siswaRows = arr("siswa")
+                const waliRows = arr("waliKelas")
+                const mapelRows = arr("mapelKelas")
+                const kalConfigRows = arr("kalenderConfig")
+                const kalEventRows = arr("kalenderEvent")
+                const jadwalRows = arr("jadwalPelajaran")
+                const bukuRows = arr("buku")
+                const asetRows = arr("aset")
+                const riwayatRows = arr("riwayatKelas")
+                const absensiRows = arr("absensi")
+                const nilaiRows = arr("nilai")
+                const jurnalRows = arr("jurnal")
+                const schoolRow = d.schoolSettings && typeof d.schoolSettings === "object" ? (d.schoolSettings as Record<string, unknown>) : null
+
+                const preview = {
+                    version: backupPayload.version || "unknown",
+                    exportDate: backupPayload.exportDate || null,
+                    counts: {
+                        schoolSettings: schoolRow ? 1 : 0,
+                        waliKelas: waliRows.length,
+                        mapelKelas: mapelRows.length,
+                        siswa: siswaRows.length,
+                        riwayatKelas: riwayatRows.length,
+                        absensi: absensiRows.length,
+                        nilai: nilaiRows.length,
+                        jurnal: jurnalRows.length,
+                        jadwalPelajaran: jadwalRows.length,
+                        kalenderConfig: kalConfigRows.length,
+                        kalenderEvent: kalEventRows.length,
+                        buku: bukuRows.length,
+                        aset: asetRows.length,
+                    },
+                }
+
+                if (dryRun) {
+                    return NextResponse.json({ success: true, dryRun: true, preview })
+                }
+
+                // Safe non-destructive merge/skipDuplicates restore inside a transaction (never touches User credentials)
+                const restored = await prisma.$transaction(
+                    async (tx) => {
+                        let applied = 0
+
+                        if (schoolRow && typeof schoolRow.namaSekolah === "string") {
+                            await tx.schoolSettings.upsert({
+                                where: { id: "main" },
+                                update: {
+                                    namaSekolah: String(schoolRow.namaSekolah),
+                                    npsn: schoolRow.npsn ? String(schoolRow.npsn) : undefined,
+                                    alamatSekolah: schoolRow.alamatSekolah ? String(schoolRow.alamatSekolah) : undefined,
+                                    kabupaten: schoolRow.kabupaten ? String(schoolRow.kabupaten) : undefined,
+                                    kecamatan: schoolRow.kecamatan ? String(schoolRow.kecamatan) : undefined,
+                                    kepalaSekolah: schoolRow.kepalaSekolah ? String(schoolRow.kepalaSekolah) : null,
+                                    nipKepsek: schoolRow.nipKepsek ? String(schoolRow.nipKepsek) : null,
+                                    tahunAjaran: schoolRow.tahunAjaran ? String(schoolRow.tahunAjaran) : "2026/2027",
+                                    semesterAktif: Number(schoolRow.semesterAktif) === 2 ? 2 : 1,
+                                    kkm: Number(schoolRow.kkm) >= 1 && Number(schoolRow.kkm) <= 100 ? Number(schoolRow.kkm) : 70,
+                                },
+                                create: {
+                                    id: "main",
+                                    namaSekolah: String(schoolRow.namaSekolah),
+                                    npsn: schoolRow.npsn ? String(schoolRow.npsn) : null,
+                                    alamatSekolah: schoolRow.alamatSekolah ? String(schoolRow.alamatSekolah) : undefined,
+                                    kabupaten: schoolRow.kabupaten ? String(schoolRow.kabupaten) : undefined,
+                                    kecamatan: schoolRow.kecamatan ? String(schoolRow.kecamatan) : undefined,
+                                    kepalaSekolah: schoolRow.kepalaSekolah ? String(schoolRow.kepalaSekolah) : null,
+                                    nipKepsek: schoolRow.nipKepsek ? String(schoolRow.nipKepsek) : null,
+                                    tahunAjaran: schoolRow.tahunAjaran ? String(schoolRow.tahunAjaran) : "2026/2027",
+                                    semesterAktif: Number(schoolRow.semesterAktif) === 2 ? 2 : 1,
+                                    kkm: Number(schoolRow.kkm) >= 1 && Number(schoolRow.kkm) <= 100 ? Number(schoolRow.kkm) : 70,
+                                },
+                            })
+                            applied++
+                        }
+
+                        if (waliRows.length > 0) {
+                            for (const w of waliRows) {
+                                const k = Number(w.kelas)
+                                if (k >= 1 && k <= 6 && typeof w.nama === "string") {
+                                    await tx.waliKelas.upsert({
+                                        where: { kelas: k },
+                                        update: { nama: w.nama, nip: w.nip ? String(w.nip) : null },
+                                        create: { kelas: k, nama: w.nama, nip: w.nip ? String(w.nip) : null },
+                                    })
+                                    applied++
+                                }
+                            }
+                        }
+
+                        if (mapelRows.length > 0) {
+                            const res = await tx.mapelKelas.createMany({
+                                data: mapelRows
+                                    .filter((m) => Number(m.kelas) >= 1 && Number(m.kelas) <= 6 && m.mapelCode && m.namaMapel)
+                                    .map((m) => ({
+                                        kelas: Number(m.kelas),
+                                        mapelCode: String(m.mapelCode),
+                                        namaMapel: String(m.namaMapel),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (siswaRows.length > 0) {
+                            const res = await tx.siswa.createMany({
+                                data: siswaRows
+                                    .filter((s) => s.id && s.nis && s.nama)
+                                    .map((s) => ({
+                                        id: String(s.id),
+                                        nis: String(s.nis),
+                                        nama: String(s.nama),
+                                        jenisKelamin: String(s.jenisKelamin || "L"),
+                                        kelas: Number(s.kelas ?? 1),
+                                        alamat: s.alamat ? String(s.alamat) : null,
+                                        namaOrtu: s.namaOrtu ? String(s.namaOrtu) : null,
+                                        noHp: s.noHp ? String(s.noHp) : null,
+                                        status: s.status ? String(s.status) : "aktif",
+                                        tahunLulus: s.tahunLulus ? String(s.tahunLulus) : null,
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (kalConfigRows.length > 0) {
+                            const res = await tx.kalenderConfig.createMany({
+                                data: kalConfigRows
+                                    .filter((c) => c.tahunAjaran && c.semester1Mulai && c.semester1Selesai && c.semester2Mulai && c.semester2Selesai)
+                                    .map((c) => ({
+                                        tahunAjaran: String(c.tahunAjaran),
+                                        semester1Mulai: new Date(String(c.semester1Mulai)),
+                                        semester1Selesai: new Date(String(c.semester1Selesai)),
+                                        semester2Mulai: new Date(String(c.semester2Mulai)),
+                                        semester2Selesai: new Date(String(c.semester2Selesai)),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (kalEventRows.length > 0) {
+                            const res = await tx.kalenderEvent.createMany({
+                                data: kalEventRows
+                                    .filter((e) => e.id && e.tahunAjaran && e.tanggalMulai && e.judul)
+                                    .map((e) => ({
+                                        id: String(e.id),
+                                        tahunAjaran: String(e.tahunAjaran),
+                                        semester: e.semester ? Number(e.semester) : null,
+                                        tanggalMulai: new Date(String(e.tanggalMulai)),
+                                        tanggalSelesai: e.tanggalSelesai ? new Date(String(e.tanggalSelesai)) : null,
+                                        judul: String(e.judul),
+                                        deskripsi: e.deskripsi ? String(e.deskripsi) : null,
+                                        tipe: e.tipe ? String(e.tipe) : "event",
+                                        isLibur: Boolean(e.isLibur),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (jadwalRows.length > 0) {
+                            const res = await tx.jadwalPelajaran.createMany({
+                                data: jadwalRows
+                                    .filter((j) => j.kelas && j.hari && j.jamKe !== undefined && j.waktu && j.mapel)
+                                    .map((j) => ({
+                                        kelas: Number(j.kelas),
+                                        hari: String(j.hari),
+                                        jamKe: Number(j.jamKe),
+                                        waktu: String(j.waktu),
+                                        mapel: String(j.mapel),
+                                        guru: j.guru ? String(j.guru) : null,
+                                        semester: Number(j.semester || 1),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (riwayatRows.length > 0) {
+                            const res = await tx.riwayatKelas.createMany({
+                                data: riwayatRows
+                                    .filter((r) => r.siswaId && r.tahunAjaran)
+                                    .map((r) => ({
+                                        siswaId: String(r.siswaId),
+                                        kelas: Number(r.kelas ?? 1),
+                                        tahunAjaran: String(r.tahunAjaran),
+                                        status: r.status ? String(r.status) : "aktif",
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (absensiRows.length > 0) {
+                            const res = await tx.absensi.createMany({
+                                data: absensiRows
+                                    .filter((a) => a.siswaId && a.tanggal && a.status)
+                                    .map((a) => ({
+                                        siswaId: String(a.siswaId),
+                                        kelas: Number(a.kelas ?? 1),
+                                        tanggal: new Date(String(a.tanggal)),
+                                        status: String(a.status),
+                                        tahunAjaran: a.tahunAjaran ? String(a.tahunAjaran) : "2026/2027",
+                                        semester: Number(a.semester || 1),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (nilaiRows.length > 0) {
+                            const res = await tx.nilai.createMany({
+                                data: nilaiRows
+                                    .filter((n) => n.siswaId && n.mapel && n.jenisNilai && n.nilai !== undefined)
+                                    .map((n) => ({
+                                        siswaId: String(n.siswaId),
+                                        kelas: Number(n.kelas ?? 1),
+                                        tahunAjaran: n.tahunAjaran ? String(n.tahunAjaran) : "2026/2027",
+                                        semester: Number(n.semester || 1),
+                                        mapel: String(n.mapel),
+                                        jenisNilai: String(n.jenisNilai),
+                                        nilai: Number(n.nilai),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (jurnalRows.length > 0) {
+                            const res = await tx.jurnal.createMany({
+                                data: jurnalRows
+                                    .filter((j) => j.id && j.kelas && j.tanggal && j.mapel && j.materi)
+                                    .map((j) => ({
+                                        id: String(j.id),
+                                        kelas: Number(j.kelas),
+                                        tanggal: new Date(String(j.tanggal)),
+                                        jamKe: String(j.jamKe || "1"),
+                                        mapel: String(j.mapel),
+                                        materi: String(j.materi),
+                                        metode: String(j.metode || "-"),
+                                        catatan: j.catatan ? String(j.catatan) : null,
+                                        siswaAbsen: j.siswaAbsen ? String(j.siswaAbsen) : null,
+                                        kategori: j.kategori ? String(j.kategori) : "KBM",
+                                        jmlSakit: Number(j.jmlSakit ?? 0),
+                                        jmlIzin: Number(j.jmlIzin ?? 0),
+                                        jmlAlpha: Number(j.jmlAlpha ?? 0),
+                                        jmlHadir: j.jmlHadir !== null && j.jmlHadir !== undefined ? Number(j.jmlHadir) : null,
+                                        jmlTdkHadir: Number(j.jmlTdkHadir ?? 0),
+                                        paraf: j.paraf ? String(j.paraf) : null,
+                                        tahunAjaran: j.tahunAjaran ? String(j.tahunAjaran) : "2026/2027",
+                                        semester: Number(j.semester || 1),
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (bukuRows.length > 0) {
+                            const res = await tx.buku.createMany({
+                                data: bukuRows
+                                    .filter((b) => b.id && b.judul && b.penulis)
+                                    .map((b) => ({
+                                        id: String(b.id),
+                                        judul: String(b.judul),
+                                        penulis: String(b.penulis),
+                                        penerbit: b.penerbit ? String(b.penerbit) : null,
+                                        tahunTerbit: b.tahunTerbit ? Number(b.tahunTerbit) : null,
+                                        isbn: b.isbn ? String(b.isbn) : null,
+                                        kategori: String(b.kategori || "Pelajaran"),
+                                        kelas: b.kelas ? Number(b.kelas) : null,
+                                        jumlahCopy: Number(b.jumlahCopy || 1),
+                                        lokasi: b.lokasi ? String(b.lokasi) : null,
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (asetRows.length > 0) {
+                            const res = await tx.aset.createMany({
+                                data: asetRows
+                                    .filter((a) => a.id && a.namaAset && a.kib)
+                                    .map((a) => ({
+                                        id: String(a.id),
+                                        namaAset: String(a.namaAset),
+                                        kib: String(a.kib),
+                                        kategori: String(a.kategori || "Lainnya"),
+                                        jumlah: Number(a.jumlah || 1),
+                                        kondisi: String(a.kondisi || "Baik"),
+                                        lokasi: a.lokasi ? String(a.lokasi) : null,
+                                        tahunPerolehan: Number(a.tahunPerolehan || new Date().getFullYear()),
+                                        sumberDana: String(a.sumberDana || "BOS Reguler"),
+                                        hargaPerolehan: Number(a.hargaPerolehan || 0),
+                                        nilaiPerUnit: a.nilaiPerUnit !== null && a.nilaiPerUnit !== undefined ? Number(a.nilaiPerUnit) : null,
+                                        buktiKepemilikan: a.buktiKepemilikan ? String(a.buktiKepemilikan) : null,
+                                        tanggalBeli: a.tanggalBeli ? new Date(String(a.tanggalBeli)) : null,
+                                        keterangan: a.keterangan ? String(a.keterangan) : null,
+                                    })),
+                                skipDuplicates: true,
+                            })
+                            applied += res.count
+                        }
+
+                        if (session.user?.id) {
+                            await tx.activityLog.create({
+                                data: {
+                                    userId: session.user.id,
+                                    action: "IMPORT_BACKUP",
+                                    details: `Admin memulihkan backup JSON (${applied} baris baru/diperbarui, mode aman non-destruktif).`,
+                                    metadata: JSON.stringify(preview.counts),
+                                },
+                            })
+                        }
+
+                        return applied
+                    },
+                    { timeout: 30000 }
+                )
+
+                return NextResponse.json({
+                    success: true,
+                    restored,
+                    message: `Restore selesai (${restored} rekaman baru/diperbarui dipulihkan tanpa menimpa akun user).`,
+                })
             }
 
             case "naik-kelas": {
@@ -284,66 +632,15 @@ export async function POST(request: NextRequest) {
             }
 
             case "clean-duplicate-users": {
-                // Fetch all users except admin
-                const users = await prisma.user.findMany({
-                    where: { role: { not: "admin" } },
-                    orderBy: { createdAt: 'asc' } // Keep older ones by default
-                })
-
-                let deletedCount = 0
-                const processedIds = new Set<string>()
-
-                for (let i = 0; i < users.length; i++) {
-                    const u1 = users[i]
-                    if (processedIds.has(u1.id)) continue
-
-                    // Find duplicates by name (case insensitive)
-                    const duplicates = users.filter(u =>
-                        u.id !== u1.id &&
-                        !processedIds.has(u.id) &&
-                        u.name.toLowerCase().trim() === u1.name.toLowerCase().trim()
-                    )
-
-                    if (duplicates.length > 0) {
-                        for (const u2 of duplicates) {
-                            let toDelete = null
-
-                            // Case 1: Same NIP -> Delete duplicate (keep u1 as it is older)
-                            if (u1.nip && u2.nip && u1.nip === u2.nip) {
-                                toDelete = u2
-                            }
-                            // Case 2: One has NIP, one doesn't -> Delete the one without NIP
-                            else if (u1.nip && !u2.nip) {
-                                toDelete = u2
-                            }
-                            else if (!u1.nip && u2.nip) {
-                                toDelete = u1 // u1 deleted, u2 kept
-                                // Since u1 is deleted, we should mark it and stop processing u1
-                            }
-                            // Case 3: Both no NIP -> Delete duplicate
-                            else if (!u1.nip && !u2.nip) {
-                                toDelete = u2
-                            }
-
-                            if (toDelete) {
-                                await prisma.user.delete({ where: { id: toDelete.id } })
-                                processedIds.add(toDelete.id)
-                                deletedCount++
-
-                                // Specific logic if we deleted u1
-                                if (toDelete.id === u1.id) {
-                                    processedIds.add(u1.id)
-                                    break // Stop processing u1
-                                }
-                            }
-                        }
-                    }
-                }
-
-                return NextResponse.json({
-                    success: true,
-                    message: `${deletedCount} akun duplikat berhasil dihapus.`
-                })
+                // Disabled automatic name-based deletion to protect against cascade-wiping
+                // legitimate users (AbsensiGuru, NilaiAuditLog, ActivityLog).
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: "Penghapusan otomatis akun berdasarkan nama dinonaktifkan untuk melindungi riwayat absensi & audit log. Kelola akun duplikat secara manual di menu Manajemen Akun."
+                    },
+                    { status: 400 }
+                )
             }
 
             default:

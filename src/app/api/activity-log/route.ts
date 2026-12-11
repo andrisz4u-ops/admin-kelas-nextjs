@@ -26,7 +26,19 @@ export async function GET(request: NextRequest) {
 
         const where: Prisma.ActivityLogWhereInput = {}
         if (userId) where.userId = userId
-        if (action) where.action = action
+        if (action) {
+            if (action === "RESET") {
+                where.action = { startsWith: "RESET" }
+            } else if (action === "IMPORT") {
+                where.action = { startsWith: "IMPORT" }
+            } else if (action === "EXPORT") {
+                where.action = { startsWith: "EXPORT" }
+            } else if (action === "BACKUP") {
+                where.action = { in: ["BACKUP", "EXPORT_BACKUP"] }
+            } else {
+                where.action = action
+            }
+        }
         if (search) {
             where.details = { contains: search, mode: "insensitive" }
         }

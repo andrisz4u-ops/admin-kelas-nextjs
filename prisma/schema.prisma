@@ -16,8 +16,10 @@ model User {
   nip           String?       // NIP or NIPTK
   role          String        @default("guru") // admin, guru, kepsek, pengawas, guru_mapel
   kelas         Int?          // 1-6, null for admin/kepsek/pengawas/guru_mapel
-  mapelDiampu   String?       // For guru_mapel: comma-separated subjects (e.g., "AKPK" or "PAI")
-  fotoProfilUrl String?       // Profile photo URL
+  mapelDiampu    String?         // For guru_mapel: comma-separated subjects (e.g., "AKPK" or "PAI")
+  fotoProfilUrl  String?         // Profile photo URL
+  isActive       Boolean         @default(true)
+  tokenVersion   Int             @default(1)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   activityLogs   ActivityLog[]
@@ -27,16 +29,19 @@ model User {
 
 // School settings
 model SchoolSettings {
-  id            String  @id @default("main")
-  namaSekolah   String  @default("SDN 2 Nangerang")
-  alamatSekolah String? @default("Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174")
-  kabupaten     String? @default("Purwakarta")
-  kecamatan     String? @default("Wanayasa")
-  kepalaSekolah String?
-  nipKepsek     String?
-  tahunAjaran   String  @default("2025/2026")
-  semesterAktif Int     @default(1)
-  kkm           Int     @default(70)
+  id             String  @id @default("main")
+  namaSekolah    String  @default("SDN 2 Nangerang")
+  npsn           String?
+  alamatSekolah  String? @default("Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174")
+  kabupaten      String? @default("Purwakarta")
+  kecamatan      String? @default("Wanayasa")
+  kepalaSekolah  String?
+  nipKepsek      String?
+  logoSekolahUrl String? @db.Text
+  logoPemdaUrl   String? @db.Text
+  tahunAjaran    String  @default("2025/2026")
+  semesterAktif  Int     @default(1)
+  kkm            Int     @default(70)
 }
 
 // Wali kelas per class
@@ -159,6 +164,8 @@ model AbsensiGuru {
   userId       String
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   tanggal      DateTime @db.Date
+  status       String   @default("H") // H=Hadir, S=Sakit, I=Izin, DL=Dinas Luar, C=Cuti, A=Alpha
+  keterangan   String?
   waktuDatang  String?  // HH:MM format
   ttdDatang    String?  @db.Text // Base64 signature image
   waktuPulang  String?  // HH:MM format  

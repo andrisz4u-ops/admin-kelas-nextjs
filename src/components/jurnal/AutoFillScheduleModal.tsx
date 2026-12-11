@@ -47,20 +47,43 @@ export function AutoFillScheduleModal({
         siswaAbsenText: null as string | null,
     })
 
+    const [attendanceByClass, setAttendanceByClass] = useState<
+        Record<number, { s: number; i: number; a: number; h: number; siswaAbsenText: string | null }>
+    >({})
+
     const dayName = useMemo(() => {
         const [y, m, d] = selectedDate.split("-").map(Number)
-        const dt = new Date(y, m - 1, d)
-        return DAY_NAMES_ID[dt.getDay()] || "Senin"
+        const dt = new Date(Date.UTC(y, m - 1, d))
+        return DAY_NAMES_ID[dt.getUTCDay()] || "Senin"
     }, [selectedDate])
 
     const daySlots = useMemo(() => {
         return groupScheduleForDay(schedule, dayName, isModePAI ? undefined : kelas)
     }, [schedule, dayName, isModePAI, kelas])
 
+    const targetClasses = useMemo(() => {
+        if (!isModePAI) return [kelas]
+        const uniq = new Set<number>()
+        daySlots.forEach((s) => uniq.add(s.kelas || kelas))
+        return Array.from(uniq)
+    }, [isModePAI, daySlots, kelas])
+
     useEffect(() => {
-        fetch(`/api/absensi?kelas=${kelas}&tanggal=${selectedDate}`)
-            .then((res) => (res.ok ? res.json() : []))
-            .then((data: AbsensiRow[]) => {
+        let cancelled = false
+
+        const loadForClass = async (k: number) => {
+            try {
+                const [absRes, siswaRes] = await Promise.all([
+                    fetch(`/api/absensi?kelas=${k}&tanggal=${selectedDate}`),
+                    isModePAI ? fetch(`/api/siswa?kelas=${k}`) : Promise.resolve(null),
+                ])
+                const data: AbsensiRow[] = absRes.ok ? await absRes.json() : []
+                let classTotal = totalSiswa
+                if (isModePAI && siswaRes && siswaRes.ok) {
+                    const sData = await siswaRes.json()
+                    if (Array.isArray(sData)) classTotal = sData.length
+                }
+
                 if (Array.isArray(data) && data.length > 0) {
                     const sList = data.filter((x) => x.status === "S").map((x) => x.siswa?.nama || "Siswa")
                     const iList = data.filter((x) => x.status === "I").map((x) => x.siswa?.nama || "Siswa")
@@ -70,23 +93,36 @@ export function AutoFillScheduleModal({
                     const i = iList.length
                     const a = aList.length
                     const tdkHadir = s + i + a
-                    const h = Math.max(0, totalSiswa - tdkHadir)
+                    const h = Math.max(0, classTotal - tdkHadir)
 
                     const parts: string[] = []
                     if (sList.length > 0) parts.push(`Sakit: ${sList.join(", ")}`)
                     if (iList.length > 0) parts.push(`Izin: ${iList.join(", ")}`)
                     if (aList.length > 0) parts.push(`Alpa: ${aList.join(", ")}`)
                     const siswaAbsenText = parts.length > 0 ? parts.join(" | ") : null
-
-                    setAttendanceCount({ s, i, a, h, siswaAbsenText })
-                } else {
-                    setAttendanceCount({ s: 0, i: 0, a: 0, h: totalSiswa, siswaAbsenText: null })
+                    return [k, { s, i, a, h, siswaAbsenText }] as const
                 }
-            })
-            .catch(() => {
-                setAttendanceCount({ s: 0, i: 0, a: 0, h: totalSiswa, siswaAbsenText: null })
-            })
-    }, [kelas, selectedDate, totalSiswa])
+                return [k, { s: 0, i: 0, a: 0, h: classTotal, siswaAbsenText: null }] as const
+            } catch {
+                return [k, { s: 0, i: 0, a: 0, h: isModePAI ? 0 : totalSiswa, siswaAbsenText: null }] as const
+            }
+        }
+
+        Promise.all(targetClasses.map(loadForClass)).then((entries) => {
+            if (cancelled) return
+            const nextMap: Record<number, { s: number; i: number; a: number; h: number; siswaAbsenText: string | null }> = {}
+            for (const [k, val] of entries) {
+                nextMap[k] = val
+            }
+            setAttendanceByClass(nextMap)
+            const primary = nextMap[kelas] || entries[0]?.[1] || { s: 0, i: 0, a: 0, h: totalSiswa, siswaAbsenText: null }
+            setAttendanceCount(primary)
+        })
+
+        return () => {
+            cancelled = true
+        }
+    }, [kelas, selectedDate, totalSiswa, isModePAI, targetClasses])
 
     const existingMap = useMemo(() => {
         const map: Record<string, boolean> = {}
@@ -131,27 +167,31 @@ export function AutoFillScheduleModal({
 
         setLoading(true)
         try {
-            const tdkHadir = attendanceCount.s + attendanceCount.i + attendanceCount.a
-            const payload = slotsToCreate.map((slot) => ({
-                tanggal: selectedDate,
-                jamKe: slot.jamKeStart === 0 ? "06.25 - 07.00" : slot.jamKeDisplay,
-                mapel: slot.mapel,
-                materi:
-                    slot.kategori === "AGENDA"
-                        ? `Pelaksanaan kegiatan ${slot.mapel}`
-                        : `Pembelajaran ${slot.mapel} sesuai tujuan pembelajaran modul ajar`,
-                metode: "-",
-                catatan: null,
-                siswaAbsen: attendanceCount.siswaAbsenText,
-                kategori: slot.kategori,
-                jmlSakit: attendanceCount.s,
-                jmlIzin: attendanceCount.i,
-                jmlAlpha: attendanceCount.a,
-                jmlHadir: attendanceCount.h,
-                jmlTdkHadir: tdkHadir,
-                paraf: "✓",
-                kelas: slot.kelas || kelas,
-            }))
+            const payload = slotsToCreate.map((slot) => {
+                const slotKelas = slot.kelas || kelas
+                const att = attendanceByClass[slotKelas] || attendanceCount
+                const tdkHadir = att.s + att.i + att.a
+                return {
+                    tanggal: selectedDate,
+                    jamKe: slot.jamKeStart === 0 ? "06.25 - 07.00" : slot.jamKeDisplay,
+                    mapel: slot.mapel,
+                    materi:
+                        slot.kategori === "AGENDA"
+                            ? `Pelaksanaan kegiatan ${slot.mapel}`
+                            : `Pembelajaran ${slot.mapel} sesuai tujuan pembelajaran modul ajar`,
+                    metode: "-",
+                    catatan: null,
+                    siswaAbsen: att.siswaAbsenText,
+                    kategori: slot.kategori,
+                    jmlSakit: att.s,
+                    jmlIzin: att.i,
+                    jmlAlpha: att.a,
+                    jmlHadir: att.h,
+                    jmlTdkHadir: tdkHadir,
+                    paraf: "✓",
+                    kelas: slotKelas,
+                }
+            })
 
             const res = await fetch("/api/jurnal", {
                 method: "POST",

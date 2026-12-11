@@ -36,6 +36,13 @@ export function getMapelByKelas(kelas: number): string[] {
         .map(m => m.name)
 }
 
+// Get ALL subjects for a specific class including exclusive subjects (PAI, AKPK)
+export function getAllMapelByKelas(kelas: number): string[] {
+    return MAPEL_CONFIG
+        .filter(m => m.classes.includes(kelas))
+        .map(m => m.name)
+}
+
 // Get subjects for guru_mapel based on their assigned subjects
 export function getMapelForGuruMapel(mapelDiampu: string): string[] {
     return mapelDiampu.split(",").map(m => m.trim()).filter(m => m)

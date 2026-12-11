@@ -72,6 +72,7 @@ export default function JurnalPage() {
     // School & Wali info
     const [schoolSettings, setSchoolSettings] = useState<SchoolSettings | null>(null)
     const [waliKelasList, setWaliKelasList] = useState<WaliKelasInfo[]>([])
+    const [myNip, setMyNip] = useState<string | null>(null)
 
     // Subjects for current class
     const mapelList = isModePAI && activeMapel ? [activeMapel] : getMapelByKelas(currentKelas)
@@ -113,6 +114,13 @@ export default function JurnalPage() {
             .then(res => res.json())
             .then(data => setWaliKelasList(Array.isArray(data) ? data : []))
             .catch(() => { })
+
+        fetch("/api/settings/my-account")
+            .then(res => res.ok ? res.json() : null)
+            .then(data => {
+                if (data?.nip) setMyNip(data.nip)
+            })
+            .catch(() => { })
     }, [])
 
     // Load total siswa
@@ -150,12 +158,13 @@ export default function JurnalPage() {
         }
     }, [currentKelas, isModePAI, activeMapel])
 
-    // Fetch Schedule
+    // Fetch Schedule (scoped to active semester to prevent 2x duplicates in Auto-Fill)
+    const activeSemester = schoolSettings?.semesterAktif || 1
     const fetchSchedule = useCallback(async () => {
         try {
             const url = isModePAI && activeMapel
-                ? `/api/jadwal?mapel=${encodeURIComponent(activeMapel)}`
-                : `/api/jadwal?kelas=${currentKelas}`
+                ? `/api/jadwal?mapel=${encodeURIComponent(activeMapel)}&semester=${activeSemester}`
+                : `/api/jadwal?kelas=${currentKelas}&semester=${activeSemester}`
             const res = await fetch(url)
             if (res.ok) {
                 const data = await res.json()
@@ -164,7 +173,7 @@ export default function JurnalPage() {
                 }
             }
         } catch { }
-    }, [currentKelas, isModePAI, activeMapel])
+    }, [currentKelas, isModePAI, activeMapel, activeSemester])
 
     useEffect(() => {
         fetchJurnal()
@@ -683,24 +692,24 @@ export default function JurnalPage() {
                         <tbody>
                             {loading ? (
                                 <tr>
-                                    <td colSpan={(viewMode === "HARIAN" ? (isModePAI ? 13 : 12) : (isModePAI ? 14 : 13)) - (isPengawas ? 1 : 0)} className="text-center py-10 text-gray-500">
+                                    <td colSpan={(viewMode === "HARIAN" ? (isModePAI ? 13 : 12) : (isModePAI ? 14 : 13)) - (isSupervisor ? 1 : 0)} className="text-center py-10 text-gray-500">
                                         Memuat data agenda mengajar...
                                     </td>
                                 </tr>
                             ) : filteredJurnal.length === 0 ? (
                                 <tr>
-                                    <td colSpan={(viewMode === "HARIAN" ? (isModePAI ? 13 : 12) : (isModePAI ? 14 : 13)) - (isPengawas ? 1 : 0)} className="text-center py-12 text-gray-500">
+                                    <td colSpan={(viewMode === "HARIAN" ? (isModePAI ? 13 : 12) : (isModePAI ? 14 : 13)) - (isSupervisor ? 1 : 0)} className="text-center py-12 text-gray-500">
                                         <div className="flex flex-col items-center justify-center max-w-md mx-auto">
                                             <span className="text-4xl mb-2">📋</span>
                                             <p className="font-semibold text-gray-900 text-sm">
                                                 Belum ada agenda mengajar pada {viewMode === "HARIAN" ? formatDateFull(selectedDate) : "periode ini"}
                                             </p>
                                             <p className="text-xs text-gray-500 mt-1 mb-3 text-center">
-                                                {isPengawas
+                                                {isSupervisor
                                                     ? "Guru kelas belum menginput agenda mengajar pada tanggal ini."
                                                     : 'Klik tombol "Isi dari Jadwal" untuk memasukkan mata pelajaran hari ini beserta data absensi siswa secara otomatis.'}
                                             </p>
-                                            {!isPengawas && (
+                                            {!isSupervisor && (
                                                 <button
                                                     onClick={() => setShowAutoFillModal(true)}
                                                     className="px-4 py-2 bg-purple-600 text-white rounded-md text-xs font-semibold hover:bg-purple-700 transition-colors flex items-center gap-2 shadow-sm"
@@ -874,7 +883,7 @@ export default function JurnalPage() {
                     activeMapel={activeMapel}
                     subjectDisplayName={subjectDisplayName}
                     schoolSettings={schoolSettings}
-                    waliKelas={currentWali}
+                    waliKelas={isModePAI ? { kelas: currentKelas, nama: teacherName, nip: myNip } : currentWali}
                     initialDate={selectedDate}
                     totalSiswa={totalSiswa}
                     onClose={() => setShowPrintModal(false)}

@@ -103,6 +103,13 @@ export default function KalenderAkademikPage() {
                         semester2Mulai: data.config.semester2Mulai ? data.config.semester2Mulai.split("T")[0] : "",
                         semester2Selesai: data.config.semester2Selesai ? data.config.semester2Selesai.split("T")[0] : "",
                     })
+                } else {
+                    setConfigForm({
+                        semester1Mulai: "",
+                        semester1Selesai: "",
+                        semester2Mulai: "",
+                        semester2Selesai: "",
+                    })
                 }
             } else {
                 toast.error("Gagal memuat kalender akademik")
@@ -133,6 +140,7 @@ export default function KalenderAkademikPage() {
     // Change year
     const handleYearChange = (newYear: string) => {
         setTahunAjaran(newYear)
+        setCopyTargetYear(hitungTahunAjaranBaru(newYear))
         fetchCalendar(newYear)
     }
 
@@ -317,13 +325,17 @@ export default function KalenderAkademikPage() {
 
         setSaving(true)
         try {
+            const srcStart = parseInt(tahunAjaran.split("/")[0], 10)
+            const dstStart = parseInt(copyTargetYear.split("/")[0], 10)
+            const computedShift = !Number.isNaN(srcStart) && !Number.isNaN(dstStart) ? dstStart - srcStart : 1
+
             const res = await fetch("/api/kalender/copy", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     sourceTahunAjaran: tahunAjaran,
                     targetTahunAjaran: copyTargetYear,
-                    shiftYears: 1,
+                    shiftYears: computedShift,
                 }),
             })
 

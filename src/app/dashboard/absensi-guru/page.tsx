@@ -9,11 +9,22 @@ import { getWIBDateString, getWIBMonthString } from "@/lib/dateUtils"
 interface TeacherAttendance {
     userId: string
     userName: string
+    status?: string
+    keterangan?: string
     waktuDatang: string
     ttdDatang: string
     waktuPulang: string
     ttdPulang: string
 }
+
+const TEACHER_STATUS_OPTIONS = [
+    { value: "H", label: "Hadir" },
+    { value: "S", label: "Sakit" },
+    { value: "I", label: "Izin" },
+    { value: "DL", label: "Dinas Luar" },
+    { value: "C", label: "Cuti" },
+    { value: "A", label: "Alpha" },
+]
 
 interface Teacher {
     id: string
@@ -23,18 +34,21 @@ interface Teacher {
 }
 
 function getRoleLabel(teacher: Teacher) {
-    if (teacher.name.toLowerCase().includes("holid")) return "Penjaga Sekolah"
     if (teacher.role === "admin") return "Operator"
     if (teacher.role === "kepsek") return "Kepala Sekolah"
     if (teacher.role === "pengawas") return "Pengawas"
     if (teacher.role === "guru_mapel") return "Guru Mapel"
-    return "Wali Kelas"
+    if (teacher.role === "guru" && !teacher.kelas) return "Staf Sekolah"
+    return `Wali Kelas ${teacher.kelas}`
 }
 
 export default function AbsensiGuruPage() {
-    const { data: session } = useSession()
+    const { data: session, status: sessionStatus } = useSession()
     const router = useRouter()
     const isAdmin = session?.user?.role === "admin"
+    const isSupervisor = session?.user?.role === "kepsek" || session?.user?.role === "pengawas"
+    const canView = isAdmin || isSupervisor
+    const isReadOnly = !isAdmin
 
     const [tanggal, setTanggal] = useState(getWIBDateString())
     const [bulan, setBulan] = useState(getWIBMonthString())
@@ -44,13 +58,14 @@ export default function AbsensiGuruPage() {
     const [saving, setSaving] = useState(false)
     const [activeSignature, setActiveSignature] = useState<{ userId: string; type: "datang" | "pulang" } | null>(null)
 
-    // Redirect non-admin
+    // Redirect unauthorized roles
     useEffect(() => {
-        if (session && !isAdmin) {
-            toast.error("Akses ditolak. Hanya admin yang bisa mengakses halaman ini.")
+        if (sessionStatus === "loading") return
+        if (session && !canView) {
+            toast.error("Akses ditolak. Hanya admin, kepala sekolah, atau pengawas yang dapat mengakses halaman ini.")
             router.push("/dashboard")
         }
-    }, [session, isAdmin, router])
+    }, [session, sessionStatus, canView, router])
 
     // Fetch teachers and attendance
     const fetchData = useCallback(async () => {
@@ -64,40 +79,23 @@ export default function AbsensiGuruPage() {
             if (teachersRes.ok) {
                 const data = await teachersRes.json()
 
-                // Custom sort order (Kepala Sekolah selalu dinamis di paling atas berdasarkan role)
-                const PRIORITY_NAMES = [
-                    "Kuraesin",
-                    "Kurnia", // Matches Kurnia Ningsih
-                    "Endang Hermawan",
-                    "Niken Fatmawati",
-                    "Ade Setiawati",
-                    "Andris Hadiansyah",
-                    "Yani Herfiana",
-                    "Cecep Rif'at",
-                    "Holid Ahsanudin",
-                    "Sarah Salsabila"
-                ];
+                // Dynamic sort aligned with Excel export: Kepsek -> Wali Kelas (1..6) -> Guru Mapel -> Staff -> Alfabetis
+                const roleRank = (t: Teacher) => {
+                    if (t.role === "kepsek") return 0
+                    if (t.role === "guru" && t.kelas) return 1
+                    if (t.role === "guru_mapel") return 2
+                    return 3
+                }
 
-                const sortedData = data.sort((a: Teacher, b: Teacher) => {
-                    // Kepala Sekolah selalu di posisi nomor 1 di atas
-                    if (a.role === "kepsek") return -1;
-                    if (b.role === "kepsek") return 1;
-
-                    const getIndex = (name: string) => {
-                        return PRIORITY_NAMES.findIndex(p =>
-                            name.toLowerCase().includes(p.toLowerCase()) ||
-                            p.toLowerCase().includes(name.toLowerCase())
-                        );
-                    };
-
-                    const indexA = getIndex(a.name);
-                    const indexB = getIndex(b.name);
-
-                    if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-                    if (indexA !== -1) return -1;
-                    if (indexB !== -1) return 1;
-                    return a.name.localeCompare(b.name);
-                });
+                const sortedData = [...data].sort((a: Teacher, b: Teacher) => {
+                    const rDiff = roleRank(a) - roleRank(b)
+                    if (rDiff !== 0) return rDiff
+                    if (a.role === "guru" && b.role === "guru") {
+                        const kDiff = (a.kelas ?? 99) - (b.kelas ?? 99)
+                        if (kDiff !== 0) return kDiff
+                    }
+                    return a.name.localeCompare(b.name, "id")
+                })
 
                 setTeachers(sortedData)
             }
@@ -119,6 +117,7 @@ export default function AbsensiGuruPage() {
     }, [isAdmin, fetchData])
 
     const updateAttendance = (userId: string, field: keyof TeacherAttendance, value: string) => {
+        if (isReadOnly) return
         setAttendance(prev => {
             const existing = prev.find(a => a.userId === userId)
             if (existing) {
@@ -128,6 +127,8 @@ export default function AbsensiGuruPage() {
             return [...prev, {
                 userId,
                 userName: teacher?.name || "",
+                status: field === "status" ? value : "H",
+                keterangan: field === "keterangan" ? value : "",
                 waktuDatang: field === "waktuDatang" ? value : "",
                 ttdDatang: field === "ttdDatang" ? value : "",
                 waktuPulang: field === "waktuPulang" ? value : "",
@@ -137,6 +138,11 @@ export default function AbsensiGuruPage() {
     }
 
     const handleSave = async () => {
+        if (isReadOnly) return
+        if (attendance.length === 0) {
+            toast.error("Belum ada data kehadiran guru yang diisi")
+            return
+        }
         setSaving(true)
         try {
             const res = await fetch("/api/absensi-guru", {
@@ -145,7 +151,10 @@ export default function AbsensiGuruPage() {
                 body: JSON.stringify({ tanggal, attendance }),
             })
             if (res.ok) toast.success("Absensi guru berhasil disimpan!")
-            else toast.error("Gagal menyimpan")
+            else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan")
+            }
         } catch {
             toast.error("Terjadi kesalahan")
         } finally {
@@ -205,12 +214,16 @@ export default function AbsensiGuruPage() {
         return attendance.find(a => a.userId === userId)
     }
 
-    if (!isAdmin) {
+    if (sessionStatus === "loading") {
+        return <div className="text-center text-[var(--accents-5)] py-12">Memuat data...</div>
+    }
+
+    if (!canView) {
         return (
             <div className="flex items-center justify-center min-h-[50vh]">
                 <div className="text-center">
                     <span className="text-6xl">🔒</span>
-                    <p className="text-lg text-[var(--accents-5)] mt-4">Hanya admin yang dapat mengakses halaman ini</p>
+                    <p className="text-lg text-[var(--accents-5)] mt-4">Akses ditolak</p>
                 </div>
             </div>
         )
@@ -225,8 +238,15 @@ export default function AbsensiGuruPage() {
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">Daftar Hadir Guru</h1>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">Absensi harian guru dan staff pengajar</p>
+                    <div className="flex items-center gap-2">
+                        <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">Daftar Hadir Guru</h1>
+                        {isReadOnly && (
+                            <span className="px-2 py-0.5 rounded text-xs bg-purple-100 text-purple-700 font-semibold border border-purple-200">
+                                Mode Supervisi
+                            </span>
+                        )}
+                    </div>
+                    <p className="text-sm text-[var(--accents-5)] mt-1">Absensi harian guru dan staf pengajar (Hadir, Sakit, Izin, Dinas Luar, Cuti, Alpha)</p>
                 </div>
                 <div className="flex flex-col sm:flex-row items-end sm:items-center gap-4">
                     {/* Harian */}
@@ -273,15 +293,18 @@ export default function AbsensiGuruPage() {
                             <tr>
                                 <th className="text-left px-4 py-3 font-semibold text-[var(--accents-6)]">No</th>
                                 <th className="text-left px-4 py-3 font-semibold text-[var(--accents-6)]">Nama Guru</th>
-                                <th className="text-center px-4 py-3 font-semibold text-[var(--accents-6)]">Waktu Datang</th>
-                                <th className="text-center px-4 py-3 font-semibold text-[var(--accents-6)]">TTD Datang</th>
-                                <th className="text-center px-4 py-3 font-semibold text-[var(--accents-6)]">Waktu Pulang</th>
-                                <th className="text-center px-4 py-3 font-semibold text-[var(--accents-6)]">TTD Pulang</th>
+                                <th className="text-center px-3 py-3 font-semibold text-[var(--accents-6)]">Status</th>
+                                <th className="text-center px-3 py-3 font-semibold text-[var(--accents-6)]">Waktu Datang</th>
+                                <th className="text-center px-3 py-3 font-semibold text-[var(--accents-6)]">TTD Datang</th>
+                                <th className="text-center px-3 py-3 font-semibold text-[var(--accents-6)]">Waktu Pulang</th>
+                                <th className="text-center px-3 py-3 font-semibold text-[var(--accents-6)]">TTD Pulang</th>
+                                <th className="text-left px-3 py-3 font-semibold text-[var(--accents-6)]">Keterangan</th>
                             </tr>
                         </thead>
                         <tbody>
                             {teachers.map((teacher, idx) => {
                                 const att = getAttendanceForTeacher(teacher.id)
+                                const curStatus = att?.status || "H"
                                 return (
                                     <tr key={teacher.id} className="border-b border-[var(--border)] hover:bg-[var(--accents-1)]/50">
                                         <td className="px-4 py-3 text-[var(--foreground)]">{idx + 1}</td>
@@ -291,50 +314,85 @@ export default function AbsensiGuruPage() {
                                                 {getRoleLabel(teacher)}
                                             </div>
                                         </td>
-                                        <td className="px-4 py-3 text-center">
+                                        <td className="px-3 py-3 text-center">
+                                            <select
+                                                aria-label={`Status kehadiran ${teacher.name}`}
+                                                disabled={isReadOnly}
+                                                value={curStatus}
+                                                onChange={(e) => updateAttendance(teacher.id, "status", e.target.value)}
+                                                className={`h-8 px-2 rounded text-xs font-semibold border outline-none ${
+                                                    curStatus === "H"
+                                                        ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                                                        : curStatus === "DL"
+                                                            ? "bg-blue-50 border-blue-200 text-blue-700"
+                                                            : curStatus === "A"
+                                                                ? "bg-red-50 border-red-200 text-red-700"
+                                                                : "bg-amber-50 border-amber-200 text-amber-700"
+                                                }`}
+                                            >
+                                                {TEACHER_STATUS_OPTIONS.map((opt) => (
+                                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                ))}
+                                            </select>
+                                        </td>
+                                        <td className="px-3 py-3 text-center">
                                             <input
                                                 type="time"
+                                                disabled={isReadOnly}
                                                 value={att?.waktuDatang || ""}
                                                 onChange={(e) => updateAttendance(teacher.id, "waktuDatang", e.target.value)}
-                                                className="h-8 px-2 bg-white border border-[var(--border)] rounded text-sm text-center"
+                                                className="h-8 px-2 bg-white border border-[var(--border)] rounded text-sm text-center disabled:bg-gray-50"
                                             />
                                         </td>
-                                        <td className="px-4 py-3 text-center">
+                                        <td className="px-3 py-3 text-center">
                                             <button
+                                                disabled={isReadOnly}
                                                 onClick={() => setActiveSignature({ userId: teacher.id, type: "datang" })}
-                                                className={`h-8 px-3 rounded text-sm font-medium transition-colors ${att?.ttdDatang
+                                                className={`h-8 px-3 rounded text-sm font-medium transition-colors disabled:opacity-70 ${att?.ttdDatang
                                                     ? "bg-emerald-100 text-emerald-700 border border-emerald-200"
                                                     : "bg-gray-100 text-gray-500 border border-gray-200 hover:bg-gray-200"
                                                     }`}
                                             >
-                                                {att?.ttdDatang ? "✓ Sudah" : "Tanda Tangan"}
+                                                {att?.ttdDatang ? "✓ Sudah" : isReadOnly ? "-" : "Tanda Tangan"}
                                             </button>
                                         </td>
-                                        <td className="px-4 py-3 text-center">
+                                        <td className="px-3 py-3 text-center">
                                             <input
                                                 type="time"
+                                                disabled={isReadOnly}
                                                 value={att?.waktuPulang || ""}
                                                 onChange={(e) => updateAttendance(teacher.id, "waktuPulang", e.target.value)}
-                                                className="h-8 px-2 bg-white border border-[var(--border)] rounded text-sm text-center"
+                                                className="h-8 px-2 bg-white border border-[var(--border)] rounded text-sm text-center disabled:bg-gray-50"
                                             />
                                         </td>
-                                        <td className="px-4 py-3 text-center">
+                                        <td className="px-3 py-3 text-center">
                                             <button
+                                                disabled={isReadOnly}
                                                 onClick={() => setActiveSignature({ userId: teacher.id, type: "pulang" })}
-                                                className={`h-8 px-3 rounded text-sm font-medium transition-colors ${att?.ttdPulang
+                                                className={`h-8 px-3 rounded text-sm font-medium transition-colors disabled:opacity-70 ${att?.ttdPulang
                                                     ? "bg-emerald-100 text-emerald-700 border border-emerald-200"
                                                     : "bg-gray-100 text-gray-500 border border-gray-200 hover:bg-gray-200"
                                                     }`}
                                             >
-                                                {att?.ttdPulang ? "✓ Sudah" : "Tanda Tangan"}
+                                                {att?.ttdPulang ? "✓ Sudah" : isReadOnly ? "-" : "Tanda Tangan"}
                                             </button>
+                                        </td>
+                                        <td className="px-3 py-3">
+                                            <input
+                                                type="text"
+                                                disabled={isReadOnly}
+                                                value={att?.keterangan || ""}
+                                                onChange={(e) => updateAttendance(teacher.id, "keterangan", e.target.value)}
+                                                placeholder={isReadOnly ? "-" : "Catatan..."}
+                                                className="h-8 px-2 bg-white border border-[var(--border)] rounded text-xs w-36 disabled:bg-gray-50"
+                                            />
                                         </td>
                                     </tr>
                                 )
                             })}
                             {teachers.length === 0 && (
                                 <tr>
-                                    <td colSpan={6} className="px-4 py-8 text-center text-[var(--accents-5)]">
+                                    <td colSpan={8} className="px-4 py-8 text-center text-[var(--accents-5)]">
                                         Tidak ada data guru
                                     </td>
                                 </tr>
@@ -345,15 +403,17 @@ export default function AbsensiGuruPage() {
             </div>
 
             {/* Save Button */}
-            <div className="flex justify-end">
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="h-10 px-6 bg-black text-white rounded-md text-sm font-medium hover:bg-gray-800 transition-colors disabled:opacity-50"
-                >
-                    {saving ? "Menyimpan..." : "Simpan Absensi"}
-                </button>
-            </div>
+            {!isReadOnly && (
+                <div className="flex justify-end">
+                    <button
+                        onClick={handleSave}
+                        disabled={saving}
+                        className="h-10 px-6 bg-black text-white rounded-md text-sm font-medium hover:bg-gray-800 transition-colors disabled:opacity-50"
+                    >
+                        {saving ? "Menyimpan..." : "Simpan Absensi"}
+                    </button>
+                </div>
+            )}
 
             {/* Signature Modal */}
             {activeSignature && (

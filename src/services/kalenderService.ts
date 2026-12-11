@@ -8,7 +8,7 @@ const MAX_RANGE_DAYS = 400
 function expandDateRange(start: Date, end: Date | null): string[] {
     const dates: string[] = []
     const cur = parseToUTCMidnight(start)
-    const stop = end ? parseToUTCMidnight(end) : cur
+    const stop = end ? parseToUTCMidnight(end) : new Date(cur.getTime())
 
     let guard = 0
     while (cur <= stop && guard < MAX_RANGE_DAYS) {

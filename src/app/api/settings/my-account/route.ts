@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
 import { validateProfilePhotoUrl } from "@/lib/security"
+import { rateLimit } from "@/lib/rateLimit"
 
 export const dynamic = 'force-dynamic'
 
@@ -48,6 +49,18 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
+        // Rate limit account/password updates per user (10 attempts per 5 minutes)
+        const rl = rateLimit(`my-account:${session.user.id}`, {
+            intervalMs: 5 * 60 * 1000,
+            maxRequests: 10,
+        })
+        if (!rl.success) {
+            return NextResponse.json(
+                { error: "Terlalu banyak percobaan pembaruan akun. Coba lagi beberapa menit lagi." },
+                { status: 429 }
+            )
+        }
+
         const { name, username, currentPassword, newPassword, fotoProfilUrl } = await request.json()
 
         // Prepare update data
@@ -75,8 +88,8 @@ export async function POST(request: NextRequest) {
 
         // Update password if provided
         if (newPassword && newPassword.trim() !== "") {
-            if (newPassword.length < 6) {
-                return NextResponse.json({ error: "Password baru minimal harus 6 karakter" }, { status: 400 })
+            if (newPassword.trim().length < 6) {
+                return NextResponse.json({ error: "Password baru minimal harus 6 karakter (tanpa spasi kosong)" }, { status: 400 })
             }
 
             // Verify current password first
@@ -98,8 +111,9 @@ export async function POST(request: NextRequest) {
                 return NextResponse.json({ error: "Password lama tidak sesuai" }, { status: 400 })
             }
 
-            // Hash new password
-            updateData.password = await bcrypt.hash(newPassword, 10)
+            // Hash new password and bump tokenVersion to invalidate old device sessions
+            updateData.password = await bcrypt.hash(newPassword.trim(), 10)
+            updateData.tokenVersion = { increment: 1 }
         }
 
         // Update profile photo if provided (allow validated raster image data URL, safe static path, or null)
@@ -127,7 +141,8 @@ export async function POST(request: NextRequest) {
                 nip: true,
                 kelas: true,
                 mapelDiampu: true,
-                fotoProfilUrl: true
+                fotoProfilUrl: true,
+                tokenVersion: true,
             }
         })
 

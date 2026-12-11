@@ -53,24 +53,16 @@ export const absensiService = {
     }) {
         const { entries, targetKelas, bodyTahunAjaran, bodySemester } = params
 
-        // Ambil data sekolah untuk default tahun ajaran dan semester aktif
-        let defaultTahunAjaran = bodyTahunAjaran
-        let defaultSemester = bodySemester
-        if (!defaultTahunAjaran || !defaultSemester) {
-            const schoolSettings = await prisma.schoolSettings.findFirst()
-            if (!defaultTahunAjaran) defaultTahunAjaran = schoolSettings?.tahunAjaran || getDefaultAcademicYear()
-            if (!defaultSemester) defaultSemester = schoolSettings?.semesterAktif || 1
-        }
-
         let targetDateNormalized: Date | null = null
 
         const upsertOps = entries.map((entry) => {
             const dateNormalized = parseToUTCMidnight(entry.tanggal)
             if (!targetDateNormalized) targetDateNormalized = dateNormalized
 
+            // Use explicit bodyTahunAjaran/bodySemester if provided; otherwise auto-detect from entry date so backdating works accurately
             const autoDetected = determineTahunAjaranSemester(dateNormalized)
-            const entryTahunAjaran = defaultTahunAjaran || autoDetected.tahunAjaran
-            const entrySemester = defaultSemester || autoDetected.semester
+            const entryTahunAjaran = bodyTahunAjaran || autoDetected.tahunAjaran
+            const entrySemester = bodySemester || autoDetected.semester
 
             return prisma.absensi.upsert({
                 where: {
@@ -202,19 +194,19 @@ export const absensiService = {
         const riwayat = await prisma.riwayatKelas.findMany({
             where: { kelas, tahunAjaran: currentAcademicYear },
             include: {
-                siswa: { select: { id: true, nis: true, nama: true } },
+                siswa: { select: { id: true, nis: true, nama: true, namaOrtu: true, noHp: true } },
             },
             orderBy: { siswa: { nama: "asc" } },
         })
 
-        let students: { id: string; nis: string; nama: string }[] = []
+        let students: { id: string; nis: string; nama: string; namaOrtu: string | null; noHp: string | null }[] = []
         if (riwayat.length > 0) {
             students = riwayat.map((r) => r.siswa)
         } else {
             students = await prisma.siswa.findMany({
                 where: { kelas, status: "aktif" },
                 orderBy: { nama: "asc" },
-                select: { id: true, nis: true, nama: true },
+                select: { id: true, nis: true, nama: true, namaOrtu: true, noHp: true },
             })
         }
 
@@ -247,11 +239,12 @@ export const absensiService = {
         })
 
         let totalSchoolDays = 0
+        const holidaysInPeriod: string[] = []
         if (dbHolidayEvents.length > 0) {
             const holidaySet = new Set<string>()
             for (const ev of dbHolidayEvents) {
                 const cur = parseToUTCMidnight(ev.tanggalMulai)
-                const stop = ev.tanggalSelesai ? parseToUTCMidnight(ev.tanggalSelesai) : cur
+                const stop = ev.tanggalSelesai ? parseToUTCMidnight(ev.tanggalSelesai) : new Date(cur.getTime())
                 let guard = 0
                 while (cur <= stop && guard < 400) {
                     holidaySet.add(formatUTCDateString(cur))
@@ -265,8 +258,12 @@ export const absensiService = {
             while (curDate <= stopDate && guard < 400) {
                 const day = curDate.getUTCDay()
                 const dateStr = formatUTCDateString(curDate)
-                if (day !== 0 && day !== 6 && !holidaySet.has(dateStr)) {
-                    totalSchoolDays++
+                if (day !== 0 && day !== 6) {
+                    if (holidaySet.has(dateStr)) {
+                        holidaysInPeriod.push(dateStr)
+                    } else {
+                        totalSchoolDays++
+                    }
                 }
                 curDate.setUTCDate(curDate.getUTCDate() + 1)
                 guard++
@@ -274,6 +271,19 @@ export const absensiService = {
         } else {
             const schoolDays = getSchoolDays(startDate, endDate, currentAcademicYear)
             totalSchoolDays = schoolDays.length
+            const schoolDaySet = new Set(schoolDays.map((d) => formatUTCDateString(d)))
+            const curDate = parseToUTCMidnight(startDate)
+            const stopDate = parseToUTCMidnight(endDate)
+            let guard = 0
+            while (curDate <= stopDate && guard < 400) {
+                const day = curDate.getUTCDay()
+                const dateStr = formatUTCDateString(curDate)
+                if (day !== 0 && day !== 6 && !schoolDaySet.has(dateStr)) {
+                    holidaysInPeriod.push(dateStr)
+                }
+                curDate.setUTCDate(curDate.getUTCDate() + 1)
+                guard++
+            }
         }
 
         const recordedDates = new Set(absensi.map((a) => formatUTCDateString(a.tanggal)))
@@ -310,6 +320,8 @@ export const absensiService = {
                 id: student.id,
                 nis: student.nis,
                 nama: student.nama,
+                namaOrtu: student.namaOrtu,
+                noHp: student.noHp,
                 hadir: counts.H,
                 sakit: counts.S,
                 izin: counts.I,
@@ -333,6 +345,7 @@ export const absensiService = {
                 startDate: startDate.toISOString(),
                 endDate: endDate.toISOString(),
                 totalSchoolDays,
+                holidaysInPeriod,
                 recordedDaysCount: recordedDates.size,
                 recordedDates: Array.from(recordedDates).sort(),
             },

@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server"
 import ExcelJS from "exceljs"
 import { isHoliday, isWeekend } from "@/lib/schoolCalendar"
+import { kalenderService } from "@/services/kalenderService"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
-import { sanitizeFilename } from "@/lib/security"
+import { sanitizeFilename, sanitizeExcelCell } from "@/lib/security"
 import { formatUTCDateString, getWIBDateString, parseToUTCMidnight } from "@/lib/dateUtils"
 
 export const dynamic = "force-dynamic"
@@ -291,31 +292,31 @@ function renderDailyWorksheet(
         if (!isModePAI) {
             row.values = [
                 idx + 1,
-                item.jamKe,
-                item.mapel,
-                item.materi,
+                sanitizeExcelCell(item.jamKe),
+                sanitizeExcelCell(item.mapel),
+                sanitizeExcelCell(item.materi),
                 s > 0 ? s : "-",
                 i > 0 ? i : "-",
                 a > 0 ? a : "-",
                 hadir,
                 tdkHadir > 0 ? tdkHadir : "-",
-                ketText,
-                item.paraf || "✓"
+                sanitizeExcelCell(ketText),
+                sanitizeExcelCell(item.paraf || "✓")
             ]
         } else {
             row.values = [
                 idx + 1,
-                item.jamKe,
+                sanitizeExcelCell(item.jamKe),
                 toRoman(item.kelas || kelas),
-                item.mapel,
-                item.materi,
+                sanitizeExcelCell(item.mapel),
+                sanitizeExcelCell(item.materi),
                 s > 0 ? s : "-",
                 i > 0 ? i : "-",
                 a > 0 ? a : "-",
                 hadir,
                 tdkHadir > 0 ? tdkHadir : "-",
-                ketText,
-                item.paraf || "✓"
+                sanitizeExcelCell(ketText),
+                sanitizeExcelCell(item.paraf || "✓")
             ]
         }
 
@@ -416,7 +417,9 @@ function renderDailyWorksheet(
     ws.getCell(sig1R, rightStartCol).alignment = { horizontal: "center", vertical: "middle" }
 
     ws.mergeCells(sig2R, rightStartCol, sig2R, rightEndCol)
-    ws.getCell(sig2R, rightStartCol).value = isModePAI ? "Guru Mata Pelajaran PAI & BP" : `Guru Pengampu / Wali Kelas ${getKelasWord(kelas)} (${toRoman(kelas)})`
+    ws.getCell(sig2R, rightStartCol).value = isModePAI
+        ? (subjectName ? `Guru Mata Pelajaran ${subjectName}` : "Guru Mata Pelajaran")
+        : `Guru Pengampu / Wali Kelas ${getKelasWord(kelas)} (${toRoman(kelas)})`
     ws.getCell(sig2R, rightStartCol).alignment = { horizontal: "center", vertical: "middle" }
     ws.getCell(sig2R, rightStartCol).font = { name: "Arial", size: 10, bold: true }
 
@@ -583,6 +586,17 @@ export async function POST(req: NextRequest) {
             const mon = new Date(dt.getTime())
             mon.setUTCDate(dt.getUTCDate() + diffToMon)
 
+            // Load dynamic DB holidays for the active academic year (fallback to static schoolCalendar)
+            let dbHolidaySet = new Set<string>()
+            try {
+                if (currentSchoolSettings?.tahunAjaran) {
+                    const calData = await kalenderService.getKalenderData(currentSchoolSettings.tahunAjaran)
+                    dbHolidaySet = new Set(calData.holidays)
+                }
+            } catch {
+                // Keep empty set and fall back to static calendar
+            }
+
             // Loop 5 hari (Senin s.d. Jumat). Sabtu & Minggu otomatis dikecualikan.
             for (let offset = 0; offset < 5; offset++) {
                 const cur = new Date(mon.getTime())
@@ -591,7 +605,10 @@ export async function POST(req: NextRequest) {
                 const hasItems = itemsByDate.has(ymd) && itemsByDate.get(ymd)!.length > 0
 
                 // Lewati jika libur nasional/sekolah dan tidak ada catatan KBM
-                if (!hasItems && isHoliday(cur, currentSchoolSettings?.tahunAjaran)) {
+                const isDayHoliday = dbHolidaySet.size > 0
+                    ? dbHolidaySet.has(ymd)
+                    : isHoliday(cur, currentSchoolSettings?.tahunAjaran)
+                if (!hasItems && isDayHoliday) {
                     continue
                 }
 

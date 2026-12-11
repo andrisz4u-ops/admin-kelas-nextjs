@@ -109,6 +109,8 @@ export const siswaService = {
         data: {
             nama?: string
             jenisKelamin?: string
+            kelas?: number
+            status?: string
             alamat?: string | null
             namaOrtu?: string | null
             noHp?: string | null
@@ -135,6 +137,18 @@ export const siswaService = {
             alamat: data.alamat !== undefined ? data.alamat : existingStudent.alamat,
             namaOrtu: data.namaOrtu !== undefined ? data.namaOrtu : existingStudent.namaOrtu,
             noHp: data.noHp !== undefined ? data.noHp : existingStudent.noHp,
+        }
+
+        if (userRole === "admin") {
+            if (data.kelas !== undefined) {
+                const parsedKelas = parseInt(String(data.kelas), 10)
+                if (!Number.isNaN(parsedKelas) && parsedKelas >= 1 && parsedKelas <= 6) {
+                    updateData.kelas = parsedKelas
+                }
+            }
+            if (data.status && ["aktif", "nonaktif", "alumni"].includes(data.status)) {
+                updateData.status = data.status
+            }
         }
 
         if (userRole === "admin" && data.nis) {

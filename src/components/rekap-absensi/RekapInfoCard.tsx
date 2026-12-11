@@ -10,7 +10,12 @@ interface RekapInfoCardProps {
 export function RekapInfoCard({ meta }: RekapInfoCardProps) {
     const formatDate = (dateStr: string) => {
         const date = new Date(dateStr)
-        return date.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })
+        return date.toLocaleDateString("id-ID", {
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+            timeZone: "UTC",
+        })
     }
 
     return (

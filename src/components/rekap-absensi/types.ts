@@ -2,6 +2,8 @@ export interface RekapSiswa {
     id: string
     nis: string
     nama: string
+    namaOrtu?: string | null
+    noHp?: string | null
     hadir: number
     sakit: number
     izin: number

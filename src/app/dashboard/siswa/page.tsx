@@ -6,6 +6,7 @@ import toast from "react-hot-toast"
 import { exportJsonToExcel, readExcelRowsFromBuffer } from "@/lib/browserExcel"
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
+import { buildParentWaUrl } from "@/lib/whatsapp"
 
 interface Siswa {
     id: string
@@ -25,10 +26,11 @@ export default function SiswaPage() {
     const { settings: schoolSettings } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
     const isGuru = session?.user?.role === "guru"
+    const isGuruMapel = session?.user?.role === "guru_mapel"
     const isPengawas = session?.user?.role === "pengawas"
     const isKepsek = session?.user?.role === "kepsek"
-    const canSelectKelas = isAdmin || isPengawas || isKepsek
-    const isSupervisor = isPengawas || isKepsek
+    const canSelectKelas = isAdmin || isPengawas || isKepsek || isGuruMapel
+    const isSupervisor = isPengawas || isKepsek || isGuruMapel
     const userKelas = session?.user?.kelas
 
     const [siswa, setSiswa] = useState<Siswa[]>([])
@@ -40,11 +42,12 @@ export default function SiswaPage() {
     const [importData, setImportData] = useState<Siswa[]>([])
     const [importAllClasses, setImportAllClasses] = useState(false)  // Multi-class import mode
     const [showAlumni, setShowAlumni] = useState(false)  // Toggle tampilan alumni
+    const [showNonaktif, setShowNonaktif] = useState(false)  // Toggle tampilan nonaktif (admin)
     const [alumniTahunFilter, setAlumniTahunFilter] = useState("all") // Filter tahun lulus
     const [searchQuery, setSearchQuery] = useState("") // Search NIS / Nama
     const [availableTahunLulus, setAvailableTahunLulus] = useState<string[]>([])
 
-    const canEditSiswa = isAdmin || (isGuru && !showAlumni && kelas === userKelas)
+    const canEditSiswa = isAdmin || (isGuru && !showAlumni && !showNonaktif && kelas === userKelas)
 
     // Lock kelas untuk wali kelas biasa; izinkan ?kelas= hanya untuk role multi-kelas
     useEffect(() => {
@@ -67,7 +70,9 @@ export default function SiswaPage() {
             setLoading(true)
             const url = showAlumni
                 ? `/api/siswa?status=alumni${alumniTahunFilter !== "all" ? `&tahunLulus=${encodeURIComponent(alumniTahunFilter)}` : ""}`
-                : `/api/siswa?kelas=${kelas}&status=aktif`
+                : showNonaktif
+                    ? `/api/siswa?status=nonaktif`
+                    : `/api/siswa?kelas=${kelas}&status=aktif`
             const res = await fetch(url, { cache: "no-store" })
             const data = await res.json()
             const studentList: Siswa[] = Array.isArray(data) ? data : []
@@ -85,7 +90,27 @@ export default function SiswaPage() {
         } finally {
             setLoading(false)
         }
-    }, [kelas, showAlumni, alumniTahunFilter])
+    }, [kelas, showAlumni, showNonaktif, alumniTahunFilter])
+
+    const handleReactivate = async (s: Siswa) => {
+        if (!isAdmin) return
+        try {
+            const res = await fetch(`/api/siswa/${s.id}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status: "aktif" }),
+            })
+            if (res.ok) {
+                toast.success(`${s.nama} berhasil diaktifkan kembali`)
+                fetchSiswa()
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal mengaktifkan siswa")
+            }
+        } catch {
+            toast.error("Terjadi kesalahan")
+        }
+    }
 
     useEffect(() => {
         fetchSiswa()
@@ -303,15 +328,16 @@ export default function SiswaPage() {
 
     return (
         <div className="space-y-6">
-            {/* Top Navigation Tabs: Siswa Aktif vs Alumni */}
-            <div className="flex border-b border-[var(--border)] gap-2">
+            {/* Top Navigation Tabs: Siswa Aktif vs Alumni vs Nonaktif */}
+            <div className="flex flex-wrap border-b border-[var(--border)] gap-2">
                 <button
                     onClick={() => {
                         setShowAlumni(false)
+                        setShowNonaktif(false)
                         setSearchQuery("")
                     }}
                     className={`pb-3 px-4 text-sm font-semibold border-b-2 transition-all flex items-center gap-2 ${
-                        !showAlumni
+                        !showAlumni && !showNonaktif
                             ? "border-black text-black"
                             : "border-transparent text-[var(--accents-5)] hover:text-black"
                     }`}
@@ -322,6 +348,7 @@ export default function SiswaPage() {
                 <button
                     onClick={() => {
                         setShowAlumni(true)
+                        setShowNonaktif(false)
                         setSearchQuery("")
                     }}
                     className={`pb-3 px-4 text-sm font-semibold border-b-2 transition-all flex items-center gap-2 ${
@@ -333,14 +360,37 @@ export default function SiswaPage() {
                     <span>🎓 Data Alumni</span>
                     <span className="px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-800">Lulus</span>
                 </button>
+                {isAdmin && (
+                    <button
+                        onClick={() => {
+                            setShowAlumni(false)
+                            setShowNonaktif(true)
+                            setSearchQuery("")
+                        }}
+                        className={`pb-3 px-4 text-sm font-semibold border-b-2 transition-all flex items-center gap-2 ${
+                            showNonaktif
+                                ? "border-red-600 text-red-700"
+                                : "border-transparent text-[var(--accents-5)] hover:text-red-700"
+                        }`}
+                    >
+                        <span>📦 Siswa Nonaktif</span>
+                        <span className="px-2 py-0.5 rounded-full text-xs bg-red-100 text-red-700">Arsip</span>
+                    </button>
+                )}
             </div>
 
             {/* Header & Action Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)] flex items-center gap-2">
-                        <span>{showAlumni ? `🎓 Direktori Alumni ${schoolSettings.namaSekolah}` : `Data Siswa Kelas ${kelas}`}</span>
-                        {isSupervisor && !showAlumni && (
+                        <span>
+                            {showAlumni
+                                ? `🎓 Direktori Alumni ${schoolSettings.namaSekolah}`
+                                : showNonaktif
+                                    ? "📦 Arsip Siswa Nonaktif"
+                                    : `Data Siswa Kelas ${kelas}`}
+                        </span>
+                        {isSupervisor && !showAlumni && !showNonaktif && (
                             <span className="px-2 py-0.5 rounded text-xs bg-purple-100 text-purple-700 font-semibold border border-purple-200">
                                 Mode Supervisi
                             </span>
@@ -349,23 +399,26 @@ export default function SiswaPage() {
                     <p className="text-sm text-[var(--accents-5)] mt-1">
                         {showAlumni
                             ? `Arsip siswa yang telah lulus (${displayedSiswa.length} alumni ditampilkan)`
-                            : isSupervisor ? `Supervisi data siswa aktif (${displayedSiswa.length} siswa)` : isAdmin ? `Kelola data siswa aktif (${displayedSiswa.length} siswa)` : `Daftar siswa aktif kelas ${kelas}`}
+                            : showNonaktif
+                                ? `Siswa yang dinonaktifkan saat sinkronisasi impor (${displayedSiswa.length} siswa) — riwayat nilai & absensi tetap aman`
+                                : isSupervisor ? `Supervisi data siswa aktif (${displayedSiswa.length} siswa)` : isAdmin ? `Kelola data siswa aktif (${displayedSiswa.length} siswa)` : `Daftar siswa aktif kelas ${kelas}`}
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {/* Mode Alumni: Filter Tahun & Search */}
+                    {/* Search bar tersedia di semua tab */}
+                    <div className="relative">
+                        <input
+                            type="text"
+                            placeholder={showAlumni ? "Cari nama / NIS alumni..." : "Cari nama / NIS siswa..."}
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            className="h-9 px-3 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black w-44 sm:w-52"
+                        />
+                    </div>
+
+                    {/* Mode Alumni: Filter Tahun */}
                     {showAlumni ? (
                         <>
-                            <div className="relative">
-                                <input
-                                    type="text"
-                                    placeholder="Cari nama / NIS alumni..."
-                                    value={searchQuery}
-                                    onChange={(e) => setSearchQuery(e.target.value)}
-                                    className="h-9 px-3 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black w-48 sm:w-56"
-                                />
-                            </div>
-
                             <div className="relative">
                                 <select
                                     value={alumniTahunFilter}
@@ -382,7 +435,7 @@ export default function SiswaPage() {
                                 </div>
                             </div>
                         </>
-                    ) : (
+                    ) : !showNonaktif ? (
                         <>
                             {/* Mode Siswa Aktif: Dropdown Kelas */}
                             {canSelectKelas ? (
@@ -423,7 +476,7 @@ export default function SiswaPage() {
                                 </>
                             )}
                         </>
-                    )}
+                    ) : null}
 
                     {/* Export button */}
                     <button onClick={handleExport} className="h-9 px-3 bg-white border border-[var(--border)] text-[var(--foreground)] rounded-md text-sm font-medium hover:bg-[var(--accents-1)] transition-colors flex items-center gap-1.5">
@@ -457,10 +510,10 @@ export default function SiswaPage() {
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
                             {loading ? (
-                                <tr><td colSpan={canEditSiswa ? 8 : 7} className="px-4 py-12 text-center text-[var(--accents-5)]">Memuat data...</td></tr>
+                                <tr><td colSpan={showAlumni ? (canEditSiswa ? 6 : 5) : (canEditSiswa ? 8 : 7)} className="px-4 py-12 text-center text-[var(--accents-5)]">Memuat data...</td></tr>
                             ) : displayedSiswa.length === 0 ? (
-                                <tr><td colSpan={canEditSiswa ? 8 : 7} className="px-4 py-12 text-center text-[var(--accents-5)]">
-                                    {showAlumni ? "Belum ada data alumni untuk angkatan ini" : "Belum ada data siswa di kelas ini"}
+                                <tr><td colSpan={showAlumni ? (canEditSiswa ? 6 : 5) : (canEditSiswa ? 8 : 7)} className="px-4 py-12 text-center text-[var(--accents-5)]">
+                                    {showAlumni ? "Belum ada data alumni untuk angkatan ini" : showNonaktif ? "Tidak ada siswa nonaktif" : "Belum ada data siswa di kelas ini"}
                                 </td></tr>
                             ) : (
                                 displayedSiswa.map((s, i) => (
@@ -479,13 +532,40 @@ export default function SiswaPage() {
                                             <>
                                                 <td className="px-4 py-3 text-[var(--accents-5)] truncate max-w-[150px]">{s.alamat || "-"}</td>
                                                 <td className="px-4 py-3 text-[var(--accents-5)] truncate max-w-[150px]">{s.namaOrtu || "-"}</td>
-                                                <td className="px-4 py-3 text-[var(--accents-5)] font-medium tabular-nums">{s.noHp || "-"}</td>
+                                                <td className="px-4 py-3 text-[var(--accents-5)] font-medium tabular-nums">
+                                                    {s.noHp ? (() => {
+                                                        const wa = buildParentWaUrl(
+                                                            s.noHp,
+                                                            `Assalamu'alaikum / Selamat pagi Bapak/Ibu ${s.namaOrtu || "Orang Tua/Wali"} dari ${s.nama} (Kelas ${kelas} ${schoolSettings.namaSekolah}).`
+                                                        )
+                                                        return wa ? (
+                                                            <a
+                                                                href={wa}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 hover:underline"
+                                                                title="Kirim pesan WhatsApp ke orang tua"
+                                                            >
+                                                                <span>💬</span>
+                                                                <span>{s.noHp}</span>
+                                                            </a>
+                                                        ) : s.noHp
+                                                    })() : "-"}
+                                                </td>
                                             </>
                                         )}
                                         {canEditSiswa && (
                                             <td className="px-4 py-3 text-right">
                                                 <div className="flex justify-end gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
-                                                    {!showAlumni && (
+                                                    {showNonaktif && isAdmin && (
+                                                        <button
+                                                            onClick={() => handleReactivate(s)}
+                                                            className="text-emerald-600 hover:text-emerald-800 font-semibold text-xs px-2 py-1 rounded hover:bg-emerald-50 transition-colors"
+                                                        >
+                                                            Aktifkan
+                                                        </button>
+                                                    )}
+                                                    {!showAlumni && !showNonaktif && (
                                                         <button
                                                             onClick={() => { setEditingSiswa(s); setShowModal(true) }}
                                                             className="text-blue-600 hover:text-blue-800 font-medium text-xs px-2 py-1 rounded hover:bg-blue-50 transition-colors"

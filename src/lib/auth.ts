@@ -45,6 +45,10 @@ export const authOptions: NextAuthOptions = {
                     return null
                 }
 
+                if (user.isActive === false) {
+                    throw new Error("Akun Anda telah dinonaktifkan oleh Administrator.")
+                }
+
                 const isValid = await bcrypt.compare(credentials.password, user.password)
 
                 if (!isValid) {
@@ -59,6 +63,7 @@ export const authOptions: NextAuthOptions = {
                     kelas: user.kelas,
                     fotoProfilUrl: user.fotoProfilUrl,
                     mapelDiampu: user.mapelDiampu,
+                    tokenVersion: user.tokenVersion,
                     loginIp: ip
                 } as {
                     id: string
@@ -68,6 +73,7 @@ export const authOptions: NextAuthOptions = {
                     kelas: number | null
                     fotoProfilUrl: string | null
                     mapelDiampu: string | null
+                    tokenVersion: number
                     loginIp: string
                 }
             }
@@ -76,6 +82,7 @@ export const authOptions: NextAuthOptions = {
     callbacks: {
         async jwt({ token, user, trigger, session }) {
             if (user) {
+                const u = user as typeof user & { tokenVersion?: number }
                 token.id = user.id
                 token.username = user.username
                 token.role = user.role
@@ -84,6 +91,8 @@ export const authOptions: NextAuthOptions = {
                     ? `/api/avatar?userId=${user.id}`
                     : user.fotoProfilUrl
                 token.mapelDiampu = user.mapelDiampu
+                token.tokenVersion = u.tokenVersion ?? 1
+                token.lastCheckedAt = Date.now()
             }
             if (trigger === "update" && session) {
                 if (session.name) token.name = session.name
@@ -94,10 +103,35 @@ export const authOptions: NextAuthOptions = {
                         token.fotoProfilUrl = session.fotoProfilUrl
                     }
                 }
+                if (typeof session.tokenVersion === "number") {
+                    token.tokenVersion = session.tokenVersion
+                }
+            }
+            // Periodically verify active status & tokenVersion (every 60s) to enforce soft-delete & password revocation
+            const lastChecked = typeof token.lastCheckedAt === "number" ? token.lastCheckedAt : 0
+            if (token.id && Date.now() - lastChecked > 60_000) {
+                try {
+                    const dbUser = await prisma.user.findUnique({
+                        where: { id: String(token.id) },
+                        select: { isActive: true, tokenVersion: true, role: true, kelas: true, mapelDiampu: true },
+                    })
+                    if (!dbUser || !dbUser.isActive || (typeof token.tokenVersion === "number" && dbUser.tokenVersion !== token.tokenVersion)) {
+                        return {} as typeof token
+                    }
+                    token.role = dbUser.role
+                    token.kelas = dbUser.kelas
+                    token.mapelDiampu = dbUser.mapelDiampu
+                    token.lastCheckedAt = Date.now()
+                } catch {
+                    // Preserve token on transient DB hiccup
+                }
             }
             return token
         },
         async session({ session, token }) {
+            if (!token?.id) {
+                return { ...session, user: undefined } as unknown as typeof session
+            }
             if (session.user) {
                 session.user.id = token.id as string
                 session.user.username = token.username as string
@@ -113,7 +147,8 @@ export const authOptions: NextAuthOptions = {
         signIn: "/login"
     },
     session: {
-        strategy: "jwt"
+        strategy: "jwt",
+        maxAge: 7 * 24 * 60 * 60, // 7 days
     },
     events: {
         async signIn({ user }) {

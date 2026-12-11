@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { Prisma } from "@prisma/client"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
-import { getMapelByKelas } from "@/lib/mapelConfig"
+import { getAllMapelByKelas, getMapelForGuruMapel } from "@/lib/mapelConfig"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 
 export const dynamic = "force-dynamic"
@@ -19,13 +19,16 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
+        const kelas = parseInt(searchParams.get("kelas") || String(session.user.kelas || 5), 10)
         const semester = parseInt(searchParams.get("semester") || "1", 10)
         const mapel = searchParams.get("mapel") || ""
         const tahunAjaranParam = searchParams.get("tahunAjaran")
 
         if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
+        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+            return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat rekap nilai kelas Anda sendiri." }, { status: 403 })
         }
 
         let tahunAjaran = tahunAjaranParam
@@ -125,7 +128,10 @@ export async function GET(request: NextRequest) {
             }
         })
 
-        const mapelList = getMapelByKelas(kelas)
+        const mapelList =
+            session.user.role === "guru_mapel" && session.user.mapelDiampu
+                ? getMapelForGuruMapel(session.user.mapelDiampu)
+                : getAllMapelByKelas(kelas)
 
         return NextResponse.json({
             recap,

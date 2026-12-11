@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
+        const kelas = parseInt(searchParams.get("kelas") || String(session.user.kelas || 5), 10)
         const mapel = searchParams.get("mapel")
         const jenisNilai = searchParams.get("jenisNilai")
         const semester = parseInt(searchParams.get("semester") || "1", 10)
@@ -27,6 +27,14 @@ export async function GET(request: NextRequest) {
 
         if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
+
+        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+            return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat nilai kelas Anda sendiri." }, { status: 403 })
+        }
+
+        if (semester !== 1 && semester !== 2) {
+            return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
         }
 
         if (!mapel || !jenisNilai) {
@@ -157,6 +165,84 @@ export async function POST(request: NextRequest) {
         })
     } catch (error) {
         console.error("Error saving nilai:", error)
+        return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+    }
+}
+
+// DELETE one or more grade entries (with NilaiAuditLog action: "DELETE")
+export async function DELETE(request: NextRequest) {
+    try {
+        const session = await getServerSession(authOptions)
+        if (!session) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+
+        const body = await request.json()
+        const { siswaIds, kelas, tahunAjaran, semester, mapel, jenisNilai } = body
+
+        const targetKelas = parseInt(String(kelas), 10)
+        const targetSemester = parseInt(String(semester || 1), 10)
+        if (
+            !Array.isArray(siswaIds) ||
+            siswaIds.length === 0 ||
+            Number.isNaN(targetKelas) ||
+            targetKelas < 1 ||
+            targetKelas > 6 ||
+            !mapel ||
+            !VALID_JENIS_NILAI.has(String(jenisNilai))
+        ) {
+            return NextResponse.json({ error: "Parameter hapus nilai tidak valid" }, { status: 400 })
+        }
+
+        const access = checkAcademicWriteAccess(session.user, targetKelas, String(mapel))
+        if (!access.allowed) {
+            return NextResponse.json({ error: access.error }, { status: access.status })
+        }
+
+        const settings = !tahunAjaran ? await prisma.schoolSettings.findFirst() : null
+        const resolvedYear = tahunAjaran || settings?.tahunAjaran || getDefaultAcademicYear()
+
+        const deleted = await prisma.$transaction(async (tx) => {
+            const existing = await tx.nilai.findMany({
+                where: {
+                    siswaId: { in: siswaIds },
+                    kelas: targetKelas,
+                    tahunAjaran: resolvedYear,
+                    semester: targetSemester,
+                    mapel: String(mapel),
+                    jenisNilai: String(jenisNilai),
+                },
+            })
+
+            if (existing.length === 0) return 0
+
+            await tx.nilai.deleteMany({
+                where: { id: { in: existing.map((e) => e.id) } },
+            })
+
+            if (session.user?.id) {
+                await tx.nilaiAuditLog.createMany({
+                    data: existing.map((e) => ({
+                        userId: session.user.id,
+                        siswaId: e.siswaId,
+                        kelas: e.kelas,
+                        tahunAjaran: e.tahunAjaran,
+                        semester: e.semester,
+                        mapel: e.mapel,
+                        jenisNilai: e.jenisNilai,
+                        nilaiLama: e.nilai,
+                        nilaiBaru: 0,
+                        action: "DELETE",
+                    })),
+                })
+            }
+
+            return existing.length
+        })
+
+        return NextResponse.json({ success: true, deleted })
+    } catch (error) {
+        console.error("Error deleting nilai:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
 }

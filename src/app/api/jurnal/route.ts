@@ -35,21 +35,43 @@ export async function GET(request: NextRequest) {
         const semesterParam = searchParams.get("semester")
 
         const whereClause: Prisma.JurnalWhereInput = {}
-        if (kelasParam && kelasParam !== "ALL") {
-            whereClause.kelas = parseInt(kelasParam)
+        if (session.user.role === "guru" && session.user.kelas) {
+            // Homeroom guru is scoped to their own class
+            if (kelasParam && kelasParam !== "ALL") {
+                const parsedK = parseInt(kelasParam, 10)
+                if (Number.isNaN(parsedK) || parsedK !== session.user.kelas) {
+                    return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat jurnal kelas Anda sendiri." }, { status: 403 })
+                }
+            }
+            whereClause.kelas = session.user.kelas
+        } else if (kelasParam && kelasParam !== "ALL") {
+            const parsedK = parseInt(kelasParam, 10)
+            if (Number.isNaN(parsedK) || parsedK < 1 || parsedK > 6) {
+                return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+            }
+            whereClause.kelas = parsedK
         } else if (!kelasParam && session?.user?.kelas) {
             whereClause.kelas = session.user.kelas
         }
+
         if (mapelParam) {
             whereClause.mapel = { contains: mapelParam, mode: "insensitive" }
         }
 
-        // Filter by tahunAjaran if provided, otherwise use school settings
-        if (tahunAjaranParam) {
+        // Filter by tahunAjaran if provided, otherwise default to active school settings (unless tahunAjaran=ALL)
+        if (tahunAjaranParam && tahunAjaranParam !== "ALL") {
             whereClause.tahunAjaran = tahunAjaranParam
+        } else if (!tahunAjaranParam) {
+            const activeSettings = await prisma.schoolSettings.findFirst({ select: { tahunAjaran: true } })
+            if (activeSettings?.tahunAjaran) {
+                whereClause.tahunAjaran = activeSettings.tahunAjaran
+            }
         }
-        if (semesterParam) {
-            whereClause.semester = parseInt(semesterParam)
+        if (semesterParam && semesterParam !== "ALL") {
+            const parsedSem = parseInt(semesterParam, 10)
+            if (parsedSem === 1 || parsedSem === 2) {
+                whereClause.semester = parsedSem
+            }
         }
 
         const jurnal = await prisma.jurnal.findMany({

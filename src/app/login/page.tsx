@@ -11,6 +11,7 @@ export default function LoginPage() {
     const [username, setUsername] = useState("")
     const [password, setPassword] = useState("")
     const [namaSekolah, setNamaSekolah] = useState("SDN 2 Nangerang")
+    const [logoSekolahUrl, setLogoSekolahUrl] = useState("/logo-sekolah.png")
     const [tahunAjaran, setTahunAjaran] = useState("")
 
     useEffect(() => {
@@ -19,6 +20,7 @@ export default function LoginPage() {
             .then(data => {
                 if (data?.tahunAjaran) setTahunAjaran(data.tahunAjaran)
                 if (data?.namaSekolah) setNamaSekolah(data.namaSekolah)
+                if (data?.logoSekolahUrl) setLogoSekolahUrl(data.logoSekolahUrl)
             })
             .catch(() => {})
     }, [])
@@ -35,14 +37,19 @@ export default function LoginPage() {
             })
 
             if (res?.error) {
-                toast.error("Username atau password salah")
+                const msg =
+                    res.error === "CredentialsSignin"
+                        ? "Username atau password salah"
+                        : res.error
+                toast.error(msg)
             } else {
                 toast.success("Berhasil masuk!")
                 let targetUrl = "/dashboard"
                 if (typeof window !== "undefined") {
                     const params = new URLSearchParams(window.location.search)
                     const cb = params.get("callbackUrl")
-                    if (cb && cb.startsWith("/")) {
+                    // Only allow strict relative single-slash paths (blocks //evil.com and /\evil.com)
+                    if (cb && /^\/[^/\\]/.test(cb)) {
                         targetUrl = cb
                     }
                 }
@@ -62,8 +69,8 @@ export default function LoginPage() {
                 <div className="text-center mb-8">
                     <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-white p-2.5 mb-4 shadow-md border border-gray-100">
                         <img
-                            src="/logo-sekolah.png"
-                            alt="Logo SDN 2 Nangerang"
+                            src={logoSekolahUrl}
+                            alt={`Logo ${namaSekolah}`}
                             className="w-full h-full object-contain"
                         />
                     </div>

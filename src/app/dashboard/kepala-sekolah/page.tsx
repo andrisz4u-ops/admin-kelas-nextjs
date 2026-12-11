@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import toast from "react-hot-toast"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface ClassSummary {
     kelas: number
@@ -27,7 +28,8 @@ interface Overview {
 }
 
 export default function PrincipalDashboard() {
-    const { data: session } = useSession()
+    const { data: session, status } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
     const router = useRouter()
     const isKepsek = session?.user?.role === "kepsek"
     const isAdmin = session?.user?.role === "admin"
@@ -37,9 +39,9 @@ export default function PrincipalDashboard() {
     const [overview, setOverview] = useState<Overview | null>(null)
     const [classSummary, setClassSummary] = useState<ClassSummary[]>([])
     const [loading, setLoading] = useState(true)
-    const [schoolInfo, setSchoolInfo] = useState<{ namaSekolah?: string; tahunAjaran?: string } | null>(null)
 
     useEffect(() => {
+        if (status === "loading") return
         if (!canAccess) {
             router.push("/dashboard")
             return
@@ -47,18 +49,11 @@ export default function PrincipalDashboard() {
 
         const fetchData = async () => {
             try {
-                const [overviewRes, schoolRes] = await Promise.all([
-                    fetch("/api/principal/overview"),
-                    fetch("/api/settings/school")
-                ])
+                const overviewRes = await fetch("/api/principal/overview")
                 if (overviewRes.ok) {
                     const data = await overviewRes.json()
                     setOverview(data.overview)
                     setClassSummary(data.classSummary)
-                }
-                if (schoolRes.ok) {
-                    const sData = await schoolRes.json()
-                    setSchoolInfo(sData)
                 }
             } catch {
                 toast.error("Gagal memuat data")
@@ -67,8 +62,11 @@ export default function PrincipalDashboard() {
             }
         }
         fetchData()
-    }, [canAccess, router])
+    }, [status, canAccess, router])
 
+    if (status === "loading") {
+        return <div className="flex items-center justify-center min-h-[50vh] text-sm text-[var(--accents-5)]">Memuat dashboard...</div>
+    }
     if (!canAccess) return null
 
     const formatDate = (dateStr: string) => {
@@ -76,7 +74,8 @@ export default function PrincipalDashboard() {
             weekday: "long",
             day: "numeric",
             month: "long",
-            year: "numeric"
+            year: "numeric",
+            timeZone: "UTC",
         })
     }
 
@@ -90,8 +89,8 @@ export default function PrincipalDashboard() {
                     </h1>
                     <p className="text-sm text-[var(--accents-5)] mt-1">
                         {isPengawas
-                            ? `Supervisi & Pemantauan Akademik Seluruh Kelas • ${schoolInfo?.namaSekolah || "SDN 2 Nangerang"}`
-                            : `${schoolInfo?.namaSekolah || "SDN 2 Nangerang"} • Tahun Ajaran ${schoolInfo?.tahunAjaran || getDefaultAcademicYear()}`}
+                            ? `Supervisi & Pemantauan Akademik Seluruh Kelas • ${schoolSettings.namaSekolah}`
+                            : `${schoolSettings.namaSekolah} • Tahun Ajaran ${schoolSettings.tahunAjaran || getDefaultAcademicYear()}`}
                     </p>
                 </div>
                 {overview && (
@@ -133,12 +132,41 @@ export default function PrincipalDashboard() {
                         />
                     </div>
 
+                    {/* Early Warning Supervisi */}
+                    {(() => {
+                        const unmarked = classSummary.filter(
+                            (c) => c.totalSiswa > 0 && c.hadir + c.sakit + c.izin + c.alpha === 0
+                        )
+                        const kkm = schoolSettings.kkm || 70
+                        const belowKkm = classSummary.filter((c) => c.rataRataNilai > 0 && c.rataRataNilai < kkm)
+                        if (unmarked.length === 0 && belowKkm.length === 0) return null
+                        return (
+                            <div className="turbo-card p-4 bg-amber-50/80 border border-amber-200 space-y-2">
+                                <h2 className="text-sm font-bold text-amber-900">🔔 Peringatan Supervisi Hari Ini</h2>
+                                <div className="flex flex-wrap gap-2 text-xs">
+                                    {unmarked.length > 0 && (
+                                        <span className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900">
+                                            📋 <strong>Belum isi absensi hari ini:</strong>{" "}
+                                            {unmarked.map((c) => `Kelas ${c.kelas}`).join(", ")}
+                                        </span>
+                                    )}
+                                    {belowKkm.length > 0 && (
+                                        <span className="px-3 py-1.5 rounded-lg bg-white border border-red-300 text-red-800">
+                                            📉 <strong>Rata-rata nilai &lt; KKM ({kkm}):</strong>{" "}
+                                            {belowKkm.map((c) => `Kelas ${c.kelas} (${c.rataRataNilai})`).join(", ")}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        )
+                    })()}
+
                     {/* Per Class Summary */}
                     <div>
                         <h2 className="text-lg font-semibold text-[var(--foreground)] mb-4">Ringkasan Per Kelas</h2>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                             {classSummary.map((cls) => (
-                                <ClassCard key={cls.kelas} data={cls} />
+                                <ClassCard key={cls.kelas} data={cls} kkm={schoolSettings.kkm || 70} />
                             ))}
                         </div>
                     </div>
@@ -230,21 +258,28 @@ function OverviewCard({ icon, label, value, color }: { icon: string; label: stri
     )
 }
 
-function ClassCard({ data }: { data: ClassSummary }) {
+function ClassCard({ data, kkm }: { data: ClassSummary; kkm: number }) {
+    const totalRecorded = data.hadir + data.sakit + data.izin + data.alpha
     const attendancePercentage = data.totalSiswa > 0
-        ? Math.round((data.hadir / data.totalSiswa) * 100)
+        ? Math.min(100, Math.round((data.hadir / data.totalSiswa) * 100))
         : 0
 
     return (
         <div className="turbo-card p-5 hover:shadow-md transition-shadow">
             <div className="flex items-center justify-between mb-4">
                 <h3 className="text-lg font-bold text-[var(--foreground)]">Kelas {data.kelas}</h3>
-                <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${attendancePercentage >= 90 ? "bg-emerald-100 text-emerald-700" :
-                    attendancePercentage >= 75 ? "bg-amber-100 text-amber-700" :
-                        "bg-red-100 text-red-700"
-                    }`}>
-                    {attendancePercentage}% hadir
-                </span>
+                {totalRecorded === 0 ? (
+                    <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-600 border border-gray-200">
+                        Belum diisi
+                    </span>
+                ) : (
+                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${attendancePercentage >= 90 ? "bg-emerald-100 text-emerald-700" :
+                        attendancePercentage >= 75 ? "bg-amber-100 text-amber-700" :
+                            "bg-red-100 text-red-700"
+                        }`}>
+                        {attendancePercentage}% hadir
+                    </span>
+                )}
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-sm">
@@ -282,8 +317,8 @@ function ClassCard({ data }: { data: ClassSummary }) {
                 <div className="mt-4 pt-4 border-t border-[var(--border)]">
                     <div className="flex items-center justify-between">
                         <span className="text-sm text-[var(--accents-5)]">Rata-rata Nilai</span>
-                        <span className={`text-lg font-bold ${data.rataRataNilai >= 80 ? "text-emerald-600" :
-                            data.rataRataNilai >= 70 ? "text-amber-600" :
+                        <span className={`text-lg font-bold ${data.rataRataNilai >= Math.min(90, kkm + 10) ? "text-emerald-600" :
+                            data.rataRataNilai >= kkm ? "text-amber-600" :
                                 "text-red-600"
                             }`}>{data.rataRataNilai}</span>
                     </div>

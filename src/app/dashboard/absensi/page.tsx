@@ -22,7 +22,7 @@ export default function AbsensiPage() {
     const isPengawas = session?.user?.role === "pengawas"
     const isKepsek = session?.user?.role === "kepsek"
     const canSelectKelas = isAdmin || isGuruMapel || isPengawas || isKepsek
-    const isReadOnly = isPengawas || isKepsek
+    const isReadOnly = isPengawas || isKepsek || isGuruMapel
     const userKelas = session?.user?.kelas
 
     const [siswa, setSiswa] = useState<Siswa[]>([])
@@ -88,13 +88,17 @@ export default function AbsensiPage() {
 
     const handleSave = async () => {
         if (isReadOnly) return
+        const entries = Object.entries(absensi).map(([siswaId, status]) => ({
+            siswaId,
+            status,
+            tanggal,
+        }))
+        if (entries.length === 0) {
+            toast.error("Pilih status kehadiran minimal 1 siswa terlebih dahulu")
+            return
+        }
         setSaving(true)
         try {
-            const entries = Object.entries(absensi).map(([siswaId, status]) => ({
-                siswaId,
-                status,
-                tanggal,
-            }))
             const res = await fetch("/api/absensi", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -103,7 +107,8 @@ export default function AbsensiPage() {
             if (res.ok) {
                 toast.success("Absensi berhasil disimpan!")
             } else {
-                toast.error("Gagal menyimpan")
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan")
             }
         } catch {
             toast.error("Terjadi kesalahan")

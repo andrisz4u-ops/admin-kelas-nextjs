@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import { exportJsonToExcel } from "@/lib/browserExcel"
+import { exportJsonToExcel, exportLegerNilaiToExcel } from "@/lib/browserExcel"
 import { getAcademicYearOptions } from "@/lib/academicYear"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
@@ -34,7 +34,7 @@ interface RekapMeta {
 
 export default function RekapNilaiPage() {
     const { data: session } = useSession()
-    const { settings: schoolSettings } = useSchoolSettings()
+    const { settings: schoolSettings, getMapelDisplayName } = useSchoolSettings()
     const KKM = schoolSettings.kkm || 70
     const isAdmin = session?.user?.role === "admin"
     const isPengawas = session?.user?.role === "pengawas"
@@ -124,8 +124,9 @@ export default function RekapNilaiPage() {
             mapelList.forEach((m) => {
                 row[m] = s.mapelAverages[m] ?? "-"
             })
-            row["Rata-rata"] = s.overallAverage
-            row["Keterangan"] = s.overallAverage >= KKM ? "Tuntas" : "Belum Tuntas"
+            const hasGrades = Object.keys(s.mapelAverages).length > 0
+            row["Rata-rata"] = hasGrades ? s.overallAverage : "-"
+            row["Keterangan"] = hasGrades ? (s.overallAverage >= KKM ? "Tuntas" : "Belum Tuntas") : "-"
             return row
         })
 
@@ -135,6 +136,48 @@ export default function RekapNilaiPage() {
             fileName: `Rekap_Nilai_Kelas${kelas}_${tahunAjaran.replace(/\//g, "-")}_Semester${semester}.xlsx`,
         })
         toast.success("Data berhasil diexport!")
+    }
+
+    const handleExportLeger = async () => {
+        if (recap.length === 0) {
+            toast.error("Tidak ada data untuk diekspor ke Leger")
+            return
+        }
+        try {
+            let waliNama = ""
+            let waliNip = ""
+            const waliRes = await fetch("/api/settings/wali-kelas").catch(() => null)
+            if (waliRes && waliRes.ok) {
+                const list = await waliRes.json()
+                const found = Array.isArray(list) ? list.find((w: { kelas: number }) => w.kelas === kelas) : null
+                if (found) {
+                    waliNama = found.nama || ""
+                    waliNip = found.nip || ""
+                }
+            }
+            await exportLegerNilaiToExcel({
+                namaSekolah: schoolSettings.namaSekolah,
+                alamatSekolah: schoolSettings.alamatSekolah,
+                kabupaten: schoolSettings.kabupaten,
+                kecamatan: schoolSettings.kecamatan,
+                kepalaSekolah: schoolSettings.kepalaSekolah,
+                nipKepsek: schoolSettings.nipKepsek,
+                waliNama,
+                waliNip,
+                kelas,
+                semester,
+                tahunAjaran,
+                kkm: KKM,
+                mapelList: (meta?.mapelList || []).map((code) => ({
+                    code,
+                    label: getMapelDisplayName(kelas, code),
+                })),
+                rows: recap,
+            })
+            toast.success("Leger Nilai resmi berhasil diunduh!")
+        } catch {
+            toast.error("Gagal mengekspor Leger Nilai")
+        }
     }
 
     const handleExportDetail = async () => {
@@ -229,7 +272,10 @@ export default function RekapNilaiPage() {
                     {/* View mode toggle */}
                     <div className="flex rounded-md border border-[var(--border)] overflow-hidden">
                         <button
-                            onClick={() => setViewMode("summary")}
+                            onClick={() => {
+                                setViewMode("summary")
+                                setSelectedMapel("")
+                            }}
                             className={`px-3 py-2 text-sm font-medium transition-colors ${viewMode === "summary" ? "bg-black text-white" : "bg-white text-[var(--foreground)] hover:bg-[var(--accents-1)]"}`}
                         >
                             Ringkasan
@@ -251,7 +297,7 @@ export default function RekapNilaiPage() {
                                 className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none min-w-[150px]"
                             >
                                 <option value="">-- Pilih Mapel --</option>
-                                {meta.mapelList.map((m) => (<option key={m} value={m}>{m}</option>))}
+                                {meta.mapelList.map((m) => (<option key={m} value={m}>{getMapelDisplayName(kelas, m)}</option>))}
                             </select>
                             <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
                                 <svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -259,7 +305,16 @@ export default function RekapNilaiPage() {
                         </div>
                     )}
 
-                    {/* Export button */}
+                    {/* Export buttons */}
+                    {viewMode === "summary" && (
+                        <button
+                            onClick={handleExportLeger}
+                            className="h-9 px-3 bg-blue-600 text-white rounded-md text-sm font-medium hover:bg-blue-700 transition-colors flex items-center gap-1.5"
+                            title="Download Leger Nilai resmi dengan Kop Surat, Peringkat & Tanda Tangan"
+                        >
+                            📑 Leger Resmi
+                        </button>
+                    )}
                     <button
                         onClick={viewMode === "summary" ? handleExportSummary : handleExportDetail}
                         className="h-9 px-4 bg-emerald-600 text-white rounded-md text-sm font-medium hover:bg-emerald-700 transition-colors flex items-center gap-2"
@@ -284,20 +339,23 @@ export default function RekapNilaiPage() {
                                     <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-12">No</th>
                                     <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-24">NIS</th>
                                     <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-48">Nama Siswa</th>
-                                    {meta?.mapelList.map((m) => (
-                                        <th key={m} className="px-3 py-3 font-medium text-[var(--accents-5)] text-center w-16" title={m}>
-                                            {m.length > 6 ? m.slice(0, 4) + ".." : m}
-                                        </th>
-                                    ))}
+                                    {meta?.mapelList.map((m) => {
+                                        const label = getMapelDisplayName(kelas, m)
+                                        return (
+                                            <th key={m} className="px-3 py-3 font-medium text-[var(--accents-5)] text-center w-16" title={label}>
+                                                {label.length > 6 ? label.slice(0, 4) + ".." : label}
+                                            </th>
+                                        )
+                                    })}
                                     <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-20 bg-[var(--accents-2)]">Rata²</th>
                                     <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-24">Status</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[var(--border)]">
                                 {loading ? (
-                                    <tr><td colSpan={12} className="px-4 py-12 text-center text-[var(--accents-5)]">Memuat data...</td></tr>
+                                    <tr><td colSpan={(meta?.mapelList.length || 0) + 5} className="px-4 py-12 text-center text-[var(--accents-5)]">Memuat data...</td></tr>
                                 ) : recap.length === 0 ? (
-                                    <tr><td colSpan={12} className="px-4 py-12 text-center text-[var(--accents-5)]">Belum ada data</td></tr>
+                                    <tr><td colSpan={(meta?.mapelList.length || 0) + 5} className="px-4 py-12 text-center text-[var(--accents-5)]">Belum ada data</td></tr>
                                 ) : (
                                     recap.map((s, i) => (
                                         <tr key={s.id} className="hover:bg-[var(--accents-1)] transition-colors">

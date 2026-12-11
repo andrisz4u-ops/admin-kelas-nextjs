@@ -14,6 +14,7 @@ interface SpecialAccount {
     mapelDiampu?: string
     nip?: string
     kelas?: number | null
+    isActive?: boolean
     fotoProfilUrl?: string
 }
 
@@ -156,7 +157,7 @@ export default function ManajemenAkunPage() {
         }
     }
 
-    const updateSpecialAccount = (index: number, field: string, value: string) => {
+    const updateSpecialAccount = (index: number, field: string, value: string | boolean) => {
         setSpecialAccounts(prev => prev.map((acc, i) => i === index ? { ...acc, [field]: value } : acc))
     }
 
@@ -204,10 +205,14 @@ export default function ManajemenAkunPage() {
                 })
                 const result = await res.json()
                 if (res.ok) {
-                    toast.success(result.message || "Akun berhasil dihapus")
-                    setSpecialAccounts(prev => prev.filter((_, i) => i !== deleteConfirm.accountIndex))
+                    toast.success(result.message || "Akun berhasil dinonaktifkan")
+                    setSpecialAccounts(prev =>
+                        prev.map((acc, i) =>
+                            i === deleteConfirm.accountIndex ? { ...acc, isActive: false } : acc
+                        )
+                    )
                 } else {
-                    toast.error(result.error || "Gagal menghapus akun")
+                    toast.error(result.error || "Gagal menonaktifkan akun")
                     return
                 }
             } else {
@@ -447,24 +452,41 @@ export default function ManajemenAkunPage() {
                         {specialAccounts.map((acc, index) => {
                             const info = getRoleLabel(acc.role)
                             return (
-                                <div key={index} className="turbo-card p-5 hover:shadow-md transition-all">
+                                <div key={index} className={`turbo-card p-5 hover:shadow-md transition-all ${acc.isActive === false ? "opacity-70 bg-gray-50 border-dashed" : ""}`}>
                                     <div className="flex items-center justify-between mb-4 pb-3 border-b border-[var(--border)]">
                                         <div className="flex items-center gap-3">
                                             <span className="text-2xl">{info.icon}</span>
-                                            <div>
+                                            <div className="flex items-center gap-1.5 flex-wrap">
                                                 <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${info.color}`}>
                                                     {info.label}
                                                 </span>
+                                                {acc.isActive === false && (
+                                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200">
+                                                        Nonaktif
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
                                         {acc.role !== "kepsek" && acc.role !== "pengawas" && (
-                                            <button
-                                                onClick={() => removeSpecialAccount(index)}
-                                                className="text-xs px-2 py-1 bg-red-50 border border-red-200 text-red-600 rounded hover:bg-red-100 transition-colors"
-                                                title="Hapus akun ini dari sistem"
-                                            >
-                                                🗑️ Hapus
-                                            </button>
+                                            acc.isActive === false ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateSpecialAccount(index, "isActive", true)}
+                                                    className="text-xs px-2 py-1 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded hover:bg-emerald-100 transition-colors"
+                                                    title="Aktifkan kembali akun ini (lalu klik Simpan)"
+                                                >
+                                                    ✓ Aktifkan
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeSpecialAccount(index)}
+                                                    className="text-xs px-2 py-1 bg-red-50 border border-red-200 text-red-600 rounded hover:bg-red-100 transition-colors"
+                                                    title="Nonaktifkan akun ini (riwayat absensi & audit tetap aman)"
+                                                >
+                                                    🚫 Nonaktifkan
+                                                </button>
+                                            )
                                         )}
                                     </div>
 
@@ -477,6 +499,16 @@ export default function ManajemenAkunPage() {
                                                 onChange={(e) => updateSpecialAccount(index, "name", e.target.value)}
                                                 className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
                                                 placeholder="Nama lengkap..."
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">NIP / NUPTK</label>
+                                            <input
+                                                type="text"
+                                                value={acc.nip || ""}
+                                                onChange={(e) => updateSpecialAccount(index, "nip", e.target.value)}
+                                                className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                placeholder="NIP (opsional)..."
                                             />
                                         </div>
                                         {acc.role === "guru_mapel" && (

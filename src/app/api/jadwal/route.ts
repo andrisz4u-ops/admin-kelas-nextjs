@@ -101,10 +101,21 @@ export async function POST(request: NextRequest) {
 
         const { id, kelas, hari, jamKe, waktu, mapel, guru, semester } = body
         const targetKelas = Number(kelas)
+        const targetJamKe = Number(jamKe)
         const targetSemester = semester ? Number(semester) : 1
+        const VALID_DAYS = new Set(["Senin", "Selasa", "Rabu", "Kamis", "Jumat"])
 
         if (!hari || jamKe === undefined || !waktu || !mapel) {
             return NextResponse.json({ error: "Field kelas, hari, jamKe, waktu, dan mapel wajib diisi" }, { status: 400 })
+        }
+        if (!VALID_DAYS.has(String(hari))) {
+            return NextResponse.json({ error: "Hari harus Senin sampai Jumat" }, { status: 400 })
+        }
+        if (!Number.isInteger(targetJamKe) || targetJamKe < 0 || targetJamKe > 9) {
+            return NextResponse.json({ error: "Jam ke harus bilangan bulat 0 sampai 9" }, { status: 400 })
+        }
+        if (targetSemester !== 1 && targetSemester !== 2) {
+            return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
         }
 
         const writeAccess = checkAcademicWriteAccess(session.user, targetKelas, mapel)
@@ -137,13 +148,31 @@ export async function POST(request: NextRequest) {
             })
             return NextResponse.json(updated)
         } else {
+            // Check existing slot BEFORE upsert so guru_mapel cannot overwrite another teacher's subject slot
+            const existingAtSlot = await prisma.jadwalPelajaran.findUnique({
+                where: {
+                    kelas_hari_jamKe_semester: {
+                        kelas: targetKelas,
+                        hari,
+                        jamKe: targetJamKe,
+                        semester: targetSemester
+                    }
+                }
+            })
+            if (existingAtSlot) {
+                const existingAccess = checkAcademicWriteAccess(session.user, existingAtSlot.kelas, existingAtSlot.mapel)
+                if (!existingAccess.allowed) {
+                    return NextResponse.json({ error: existingAccess.error }, { status: existingAccess.status })
+                }
+            }
+
             // Upsert on compound unique key [kelas, hari, jamKe, semester]
             const upserted = await prisma.jadwalPelajaran.upsert({
                 where: {
                     kelas_hari_jamKe_semester: {
                         kelas: targetKelas,
                         hari,
-                        jamKe: Number(jamKe),
+                        jamKe: targetJamKe,
                         semester: targetSemester
                     }
                 },
@@ -151,7 +180,7 @@ export async function POST(request: NextRequest) {
                 create: {
                     kelas: targetKelas,
                     hari,
-                    jamKe: Number(jamKe),
+                    jamKe: targetJamKe,
                     waktu,
                     mapel,
                     guru,

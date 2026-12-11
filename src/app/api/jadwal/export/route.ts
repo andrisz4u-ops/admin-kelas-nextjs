@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { sanitizeFilename } from "@/lib/security"
+import { sanitizeFilename, sanitizeExcelCell } from "@/lib/security"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import ExcelJS from "exceljs"
@@ -155,22 +155,28 @@ export async function GET(request: NextRequest) {
                 })
             }
 
-            const timeDisplay = preset.waktu
-
             const sen = findItem("Senin", preset.jam)
             const sel = findItem("Selasa", preset.jam)
             const rab = findItem("Rabu", preset.jam)
             const kam = findItem("Kamis", preset.jam)
             const jum = findItem("Jumat", preset.jam)
 
+            const timeDisplay = sen?.waktu || sel?.waktu || rab?.waktu || kam?.waktu || jum?.waktu || preset.waktu
+
+            const fmtSlot = (item: { mapel: string; guru: string | null } | undefined) => {
+                if (!item) return ""
+                const raw = item.guru ? `${item.mapel}\n(${item.guru})` : item.mapel
+                return sanitizeExcelCell(raw)
+            }
+
             const row = ws.addRow([
                 preset.jam === 0 ? "" : preset.jam,
-                timeDisplay,
-                sen ? (sen.guru ? `${sen.mapel}\n(${sen.guru})` : sen.mapel) : "",
-                sel ? (sel.guru ? `${sel.mapel}\n(${sel.guru})` : sel.mapel) : "",
-                rab ? (rab.guru ? `${rab.mapel}\n(${rab.guru})` : rab.mapel) : "",
-                kam ? (kam.guru ? `${kam.mapel}\n(${kam.guru})` : kam.mapel) : "",
-                jum ? (jum.guru ? `${jum.mapel}\n(${jum.guru})` : jum.mapel) : "",
+                sanitizeExcelCell(timeDisplay),
+                fmtSlot(sen),
+                fmtSlot(sel),
+                fmtSlot(rab),
+                fmtSlot(kam),
+                fmtSlot(jum),
             ])
 
             row.eachCell((cell, colNumber) => {
@@ -218,7 +224,7 @@ export async function GET(request: NextRequest) {
 
         const buffer = await wb.xlsx.writeBuffer()
 
-        const safeFileName = sanitizeFilename(`Jadwal_Kelas_${kelas}`, "Jadwal_Kelas")
+        const safeFileName = sanitizeFilename(`Jadwal_Kelas_${kelas}_Sem_${semester}`, "Jadwal_Kelas")
         return new NextResponse(buffer, {
             headers: {
                 "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

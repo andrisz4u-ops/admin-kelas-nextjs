@@ -9,23 +9,27 @@ export const dynamic = 'force-dynamic'
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
+        if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+        }
 
+        const isAdmin = session.user.role === "admin"
         const { searchParams } = new URL(request.url)
         const roleParam = searchParams.get("role") || "guru"
         const roles = roleParam.split(",").map(r => r.trim())
 
         const users = await prisma.user.findMany({
             where: {
-                role: { in: roles },
-                username: { not: "admin" }
+                role: { in: roles, not: "admin" },
+                isActive: true,
             },
             select: {
                 id: true,
                 name: true,
-                username: true,
+                ...(isAdmin ? { username: true } : {}),
                 role: true,
                 kelas: true,
                 mapelDiampu: true,

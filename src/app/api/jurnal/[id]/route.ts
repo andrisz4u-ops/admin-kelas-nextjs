@@ -41,6 +41,7 @@ export async function PUT(
 
         const body = await request.json()
         const {
+            kelas: bodyKelas,
             tanggal,
             jamKe,
             mapel,
@@ -57,9 +58,15 @@ export async function PUT(
             paraf
         } = body
 
+        const nextKelas =
+            bodyKelas !== undefined && (userRole === "admin" || userRole === "guru_mapel")
+                ? parseInt(String(bodyKelas), 10)
+                : existing.kelas
+        const validNextKelas = !Number.isNaN(nextKelas) && nextKelas >= 1 && nextKelas <= 6 ? nextKelas : existing.kelas
+
         // Jika mapel diubah oleh guru_mapel, verifikasi mapel barunya juga diizinkan
         if (mapel && mapel !== existing.mapel) {
-            const newMapelAccess = checkAcademicWriteAccess(session.user, existing.kelas, mapel)
+            const newMapelAccess = checkAcademicWriteAccess(session.user, validNextKelas, mapel)
             if (!newMapelAccess.allowed) {
                 return NextResponse.json({ error: newMapelAccess.error }, { status: newMapelAccess.status })
             }
@@ -68,6 +75,7 @@ export async function PUT(
         const jurnal = await prisma.jurnal.update({
             where: { id },
             data: {
+                kelas: validNextKelas,
                 tanggal: tanggal ? parseToUTCMidnight(tanggal) : existing.tanggal,
                 jamKe: jamKe ?? existing.jamKe,
                 mapel: mapel ?? existing.mapel,

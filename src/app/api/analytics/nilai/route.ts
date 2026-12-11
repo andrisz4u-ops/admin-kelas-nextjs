@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
+        const kelas = parseInt(searchParams.get("kelas") || String(session.user.kelas || 5), 10)
         const siswaId = searchParams.get("siswaId") || null
         const semester = parseInt(searchParams.get("semester") || "1", 10)
         const tahunAjaranParam = searchParams.get("tahunAjaran")
@@ -23,12 +23,13 @@ export async function GET(request: NextRequest) {
         if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
         }
-
-        let tahunAjaran = tahunAjaranParam
-        if (!tahunAjaran) {
-            const settings = await prisma.schoolSettings.findFirst()
-            tahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
+        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+            return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat analitik nilai kelas Anda sendiri." }, { status: 403 })
         }
+
+        const settings = await prisma.schoolSettings.findFirst()
+        const tahunAjaran = tahunAjaranParam || settings?.tahunAjaran || getDefaultAcademicYear()
+        const kkm = settings?.kkm ?? 70
 
         const riwayat = await prisma.riwayatKelas.findMany({
             where: { kelas, tahunAjaran },
@@ -93,8 +94,8 @@ export async function GET(request: NextRequest) {
 
             if (g.nilai >= 90) distribution.excellent++
             else if (g.nilai >= 80) distribution.good++
-            else if (g.nilai >= 70) distribution.average++
-            else if (g.nilai >= 60) distribution.belowAverage++
+            else if (g.nilai >= kkm) distribution.average++
+            else if (g.nilai >= Math.max(0, kkm - 10)) distribution.belowAverage++
             else distribution.poor++
         }
 
@@ -140,11 +141,16 @@ export async function GET(request: NextRequest) {
         }
         studentAverages.sort((a, b) => b.avg - a.avg)
 
+        const rankedStudents = studentAverages.map((s, idx) => ({
+            ...s,
+            rank: idx + 1,
+        }))
+
         // Top 5 and non-overlapping Bottom 5 (students needing attention)
-        const topStudents = studentAverages.slice(0, 5)
+        const topStudents = rankedStudents.slice(0, 5)
         const topIds = new Set(topStudents.map((s) => s.id))
-        const bottomStudents = studentAverages
-            .filter((s) => !topIds.has(s.id) || s.avg < 70)
+        const bottomStudents = rankedStudents
+            .filter((s) => !topIds.has(s.id) || s.avg < kkm)
             .slice(-5)
             .reverse()
 
@@ -191,6 +197,7 @@ export async function GET(request: NextRequest) {
             kelas,
             semester: safeSemester,
             tahunAjaran,
+            kkm,
             totalStudents: students.length,
             totalGrades: grades.length,
             overallClassAvg,

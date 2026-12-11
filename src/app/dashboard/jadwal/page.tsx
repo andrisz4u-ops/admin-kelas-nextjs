@@ -169,7 +169,8 @@ export default function JadwalPage() {
                 setIsModalOpen(false)
                 fetchSchedule()
             } else {
-                toast.error("Gagal menyimpan jadwal")
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan jadwal")
             }
         } catch {
             toast.error("Terjadi kesalahan")
@@ -183,11 +184,12 @@ export default function JadwalPage() {
             if (res.ok) {
                 toast.success("Jadwal dihapus")
                 setIsDeleteModalOpen(false)
-                setIsModalOpen(false) // Close edit modal if open (though logic separates them)
+                setIsModalOpen(false)
                 setEditingItem(null)
                 fetchSchedule()
             } else {
-                toast.error("Gagal menghapus")
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menghapus jadwal")
             }
         } catch {
             toast.error("Terjadi kesalahan")
@@ -352,7 +354,7 @@ export default function JadwalPage() {
                             Belum ada jadwal pelajaran untuk <strong>Kelas {kelas} - Semester {semester}</strong>. Anda dapat mengklik slot kosong di tabel atau menyalin dari semester lain.
                         </span>
                     </div>
-                    {!isReadOnly && (isAdmin || isGuru) && (
+                    {!isReadOnly && !isGuruMapel && (isAdmin || isGuru) && (
                         <button
                             type="button"
                             onClick={() => handleCopyFromSemester(semester === 1 ? 2 : 1)}
@@ -457,9 +459,9 @@ export default function JadwalPage() {
                                         <input type="text" value={editingItem.hari} disabled className="w-full px-3 py-2 bg-gray-100 border rounded-md text-sm text-gray-700" />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Jam Ke</label>
-                                        <input type="number" value={editingItem.jamKe}
-                                            onChange={e => setEditingItem({ ...editingItem, jamKe: Number(e.target.value) })}
+                                        <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Jam Ke (0-9)</label>
+                                        <input type="number" min={0} max={9} value={editingItem.jamKe}
+                                            onChange={e => setEditingItem({ ...editingItem, jamKe: Math.min(9, Math.max(0, Number(e.target.value))) })}
                                             className="w-full px-3 py-2 border rounded-md text-sm focus:ring-1 focus:ring-black outline-none"
                                         />
                                     </div>
@@ -475,7 +477,7 @@ export default function JadwalPage() {
                                         placeholder="HH:MM - HH:MM"
                                         required
                                     />
-                                    <p className="text-[10px] text-gray-400 mt-1">* Waktu akan tersimpan untuk semua jadwal di jam ke-{editingItem.jamKe || "?"}</p>
+                                    <p className="text-[10px] text-gray-400 mt-1">* Waktu ini berlaku untuk slot {editingItem.hari} jam ke-{editingItem.jamKe ?? "?"}</p>
                                 </div>
 
                                 <div>
@@ -535,29 +537,15 @@ export default function JadwalPage() {
                 </div>
             )}
 
-            {/* Delete Confirmation Modal */}
-            {isDeleteModalOpen && (
-                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/20 p-4">
-                    <div className="bg-white rounded-lg shadow-xl w-full max-w-xs overflow-hidden p-6 text-center">
-                        <h3 className="font-bold text-lg mb-2">Hapus Jadwal?</h3>
-                        <p className="text-sm text-gray-500 mb-6">Tindakan ini tidak dapat dibatalkan.</p>
-                        <div className="flex gap-2 justify-center">
-                            <button
-                                onClick={() => setIsDeleteModalOpen(false)}
-                                className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-md transition-colors"
-                            >
-                                Batal
-                            </button>
-                            <button
-                                onClick={handleDelete}
-                                className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-md transition-colors"
-                            >
-                                Ya, Hapus
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+            <ConfirmDialog
+                open={isDeleteModalOpen}
+                title="Hapus Jadwal?"
+                message="Slot jadwal ini akan dihapus permanen. Tindakan ini tidak dapat dibatalkan."
+                confirmLabel="Ya, Hapus"
+                variant="danger"
+                onConfirm={handleDelete}
+                onCancel={() => setIsDeleteModalOpen(false)}
+            />
             <ConfirmDialog
                 open={pendingCopyFromSem !== null}
                 title="Salin Jadwal Antar Semester"

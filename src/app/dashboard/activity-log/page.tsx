@@ -34,10 +34,29 @@ const ACTION_LABELS: Record<string, { label: string; color: string; icon: string
     UPDATE: { label: "Update", color: "bg-amber-100 text-amber-700", icon: "✏️" },
     DELETE: { label: "Hapus", color: "bg-red-100 text-red-700", icon: "🗑️" },
     EXPORT: { label: "Export", color: "bg-purple-100 text-purple-700", icon: "📤" },
+    EXPORT_BACKUP: { label: "Backup DB", color: "bg-indigo-100 text-indigo-700", icon: "💾" },
     IMPORT: { label: "Import", color: "bg-cyan-100 text-cyan-700", icon: "📥" },
+    IMPORT_SISWA: { label: "Import Siswa", color: "bg-cyan-100 text-cyan-700", icon: "📥" },
     RESET: { label: "Reset", color: "bg-red-100 text-red-700", icon: "⚠️" },
+    RESET_ABSENSI: { label: "Reset Absensi", color: "bg-red-100 text-red-700", icon: "⚠️" },
+    RESET_NILAI: { label: "Reset Nilai", color: "bg-red-100 text-red-700", icon: "⚠️" },
+    RESET_JURNAL: { label: "Reset Jurnal", color: "bg-red-100 text-red-700", icon: "⚠️" },
     BACKUP: { label: "Backup", color: "bg-indigo-100 text-indigo-700", icon: "💾" },
+    KENAIKAN_KELAS: { label: "Kenaikan Kelas", color: "bg-emerald-100 text-emerald-700", icon: "🎓" },
 }
+
+const FILTER_OPTIONS = [
+    { value: "LOGIN", label: "Login" },
+    { value: "LOGOUT", label: "Logout" },
+    { value: "CREATE", label: "Tambah" },
+    { value: "UPDATE", label: "Update" },
+    { value: "DELETE", label: "Hapus" },
+    { value: "IMPORT", label: "Import" },
+    { value: "EXPORT", label: "Export" },
+    { value: "BACKUP", label: "Backup DB" },
+    { value: "RESET", label: "Reset Data" },
+    { value: "KENAIKAN_KELAS", label: "Kenaikan Kelas" },
+]
 
 export default function ActivityLogPage() {
     const { data: session } = useSession()
@@ -151,8 +170,8 @@ export default function ActivityLogPage() {
                         className="h-9 px-3 bg-white border border-[var(--border)] rounded-md text-sm outline-none"
                     >
                         <option value="">Semua Aksi</option>
-                        {Object.entries(ACTION_LABELS).map(([key, { label }]) => (
-                            <option key={key} value={key}>{label}</option>
+                        {FILTER_OPTIONS.map(({ value, label }) => (
+                            <option key={value} value={value}>{label}</option>
                         ))}
                     </select>
                     <div className="relative">

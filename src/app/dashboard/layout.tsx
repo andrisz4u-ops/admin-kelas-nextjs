@@ -6,6 +6,18 @@ import { useRouter, usePathname } from "next/navigation"
 import { useEffect, useState } from "react"
 import Link from "next/link"
 
+function SchoolLogoImg({ className }: { className: string }) {
+    const { settings } = useSchoolSettings()
+    return (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+            src={settings.logoSekolahUrl || "/logo-sekolah.png"}
+            alt={`Logo ${settings.namaSekolah}`}
+            className={className}
+        />
+    )
+}
+
 function KepsekSchoolBadge() {
     const { settings } = useSchoolSettings()
     return (
@@ -232,6 +244,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 "/dashboard/analitik-nilai",
                 "/dashboard/perpustakaan",
                 "/dashboard/aset",
+                "/dashboard/absensi-guru",
                 "/dashboard/pengaturan"
             ].includes(item.href)
         }
@@ -254,7 +267,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     {/* Header */}
                     <div className="p-5 border-b border-[#e5e7eb] flex-shrink-0">
                         <div className="flex items-center gap-3">
-                            <img src="/logo-sekolah.png" alt="Logo" className="w-8 h-8 object-contain" />
+                            <SchoolLogoImg className="w-8 h-8 object-contain" />
                             <div>
                                 <h1 className="font-bold text-sm text-gray-900 tracking-tight">Andris4Edu</h1>
                                 <p className="text-[11px] text-gray-500">
@@ -267,7 +280,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <div className="mt-4">
                             {isGuru && (
                                 <div className="px-3 py-1 bg-gray-100 rounded text-xs font-medium text-gray-600 border border-gray-200 inline-block">
-                                    Kelas {currentKelas}
+                                    {session.user.kelas ? `Kelas ${currentKelas}` : "Staf Sekolah"}
                                 </div>
                             )}
                             {isKepsek && <KepsekSchoolBadge />}
@@ -360,7 +373,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             {/* Topbar/Header untuk Mobile - Ganti tombol melayang dengan Header atas murni di mobile */}
             <div className={`fixed top-0 left-0 right-0 h-16 bg-white border-b border-gray-200 z-[40] flex items-center justify-between px-4 lg:hidden transition-all ${sidebarOpen ? 'blur-sm pointer-events-none' : ''}`}>
                 <div className="flex items-center gap-2">
-                    <img src="/logo-sekolah.png" alt="Logo" className="w-7 h-7 object-contain" />
+                    <SchoolLogoImg className="w-7 h-7 object-contain" />
                     <span className="font-bold text-gray-800">Andris4Edu</span>
                 </div>
                 <button

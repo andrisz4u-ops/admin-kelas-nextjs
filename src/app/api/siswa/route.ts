@@ -16,12 +16,33 @@ export async function GET(request: NextRequest) {
         const statusParam = searchParams.get("status") || "aktif" // default: hanya aktif
         const tahunLulusParam = searchParams.get("tahunLulus") || undefined
         const search = searchParams.get("search") || undefined
-        const page = searchParams.get("page") ? parseInt(searchParams.get("page")!) : undefined
-        const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!) : undefined
+        const rawPage = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : undefined
+        const rawLimit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : undefined
+        const page = rawPage && !Number.isNaN(rawPage) && rawPage >= 1 ? rawPage : undefined
+        const limit = rawLimit && !Number.isNaN(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 200) : undefined
+
+        let requestedKelas = kelasParam ? parseInt(kelasParam, 10) : undefined
+        if (requestedKelas !== undefined && (Number.isNaN(requestedKelas) || requestedKelas < 1 || requestedKelas > 6)) {
+            return NextResponse.json({ error: "Parameter kelas harus berupa angka 1-6" }, { status: 400 })
+        }
+
+        // Isolasi PII lintas kelas: wali kelas biasa hanya bisa melihat kelasnya sendiri (kecuali direktori alumni)
+        if (session.user.role === "guru" && session.user.kelas && statusParam !== "alumni") {
+            if (requestedKelas !== undefined && requestedKelas !== session.user.kelas) {
+                return NextResponse.json(
+                    { error: "Akses ditolak: Anda hanya dapat melihat data siswa kelas Anda sendiri." },
+                    { status: 403 }
+                )
+            }
+            requestedKelas = session.user.kelas
+        }
+
+        // Non-admin cannot list soft-archived "nonaktif" students unless admin
+        const effectiveStatus = statusParam === "nonaktif" && session.user.role !== "admin" ? "aktif" : statusParam
 
         const siswa = await siswaService.getSiswaList({
-            kelas: kelasParam ? parseInt(kelasParam) : undefined,
-            status: statusParam,
+            kelas: requestedKelas,
+            status: effectiveStatus,
             tahunLulus: tahunLulusParam,
             search,
             page,
