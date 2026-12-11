@@ -3,8 +3,9 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import * as XLSX from "xlsx"
+import { exportJsonToExcel } from "@/lib/browserExcel"
 import { getAcademicYearOptions } from "@/lib/academicYear"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface NilaiByMapel {
     [mapel: string]: { [jenis: string]: number }
@@ -31,14 +32,15 @@ interface RekapMeta {
     selectedMapel: string
 }
 
-const KKM = 70
-
 export default function RekapNilaiPage() {
     const { data: session } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
+    const KKM = schoolSettings.kkm || 70
     const isAdmin = session?.user?.role === "admin"
     const isPengawas = session?.user?.role === "pengawas"
     const isKepsek = session?.user?.role === "kepsek"
-    const canSelectKelas = isAdmin || isPengawas || isKepsek
+    const isGuruMapel = session?.user?.role === "guru_mapel"
+    const canSelectKelas = isAdmin || isPengawas || isKepsek || isGuruMapel
     const userKelas = session?.user?.kelas
 
     const [recap, setRecap] = useState<RekapSiswa[]>([])
@@ -53,15 +55,14 @@ export default function RekapNilaiPage() {
     const yearOptions = useMemo(() => getAcademicYearOptions(tahunAjaran), [tahunAjaran])
 
     useEffect(() => {
-        if (typeof window !== "undefined") {
+        if (!canSelectKelas && userKelas) {
+            setKelas(userKelas)
+        } else if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search)
             const qKelas = params.get("kelas")
             if (qKelas && [1, 2, 3, 4, 5, 6].includes(Number(qKelas))) {
                 setKelas(Number(qKelas))
             }
-        }
-        if (!canSelectKelas && userKelas) {
-            setKelas(userKelas)
         }
 
         // Ambil semester dan tahun ajaran aktif dari pengaturan sekolah
@@ -88,9 +89,13 @@ export default function RekapNilaiPage() {
                 tahunAjaran,
             })
             const res = await fetch(`/api/rekap/nilai?${params}`, { cache: "no-store" })
+            if (!res.ok) {
+                toast.error("Gagal memuat data rekap")
+                return
+            }
             const data = await res.json()
-            setRecap(data.recap)
-            setMeta(data.meta)
+            setRecap(data.recap || [])
+            setMeta(data.meta || null)
         } catch {
             toast.error("Gagal memuat data rekap")
         } finally {
@@ -102,7 +107,7 @@ export default function RekapNilaiPage() {
         fetchData()
     }, [fetchData])
 
-    const handleExportSummary = () => {
+    const handleExportSummary = async () => {
         if (recap.length === 0) {
             toast.error("Tidak ada data untuk diexport")
             return
@@ -124,14 +129,15 @@ export default function RekapNilaiPage() {
             return row
         })
 
-        const ws = XLSX.utils.json_to_sheet(data)
-        const wb = XLSX.utils.book_new()
-        XLSX.utils.book_append_sheet(wb, ws, "Rekap Nilai")
-        XLSX.writeFile(wb, `Rekap_Nilai_Kelas${kelas}_${tahunAjaran.replace(/\//g, "-")}_Semester${semester}.xlsx`)
+        await exportJsonToExcel({
+            rows: data,
+            sheetName: "Rekap Nilai",
+            fileName: `Rekap_Nilai_Kelas${kelas}_${tahunAjaran.replace(/\//g, "-")}_Semester${semester}.xlsx`,
+        })
         toast.success("Data berhasil diexport!")
     }
 
-    const handleExportDetail = () => {
+    const handleExportDetail = async () => {
         if (recap.length === 0 || !selectedMapel) {
             toast.error("Pilih mapel dan pastikan ada data")
             return
@@ -152,10 +158,11 @@ export default function RekapNilaiPage() {
             return row
         })
 
-        const ws = XLSX.utils.json_to_sheet(data)
-        const wb = XLSX.utils.book_new()
-        XLSX.utils.book_append_sheet(wb, ws, selectedMapel)
-        XLSX.writeFile(wb, `Nilai_${selectedMapel.replace(/\s/g, "_")}_Kelas${kelas}_${tahunAjaran.replace(/\//g, "-")}_Semester${semester}.xlsx`)
+        await exportJsonToExcel({
+            rows: data,
+            sheetName: selectedMapel,
+            fileName: `Nilai_${selectedMapel.replace(/[^A-Za-z0-9_-]/g, "_")}_Kelas${kelas}_${tahunAjaran.replace(/\//g, "-")}_Semester${semester}.xlsx`,
+        })
         toast.success("Data berhasil diexport!")
     }
 

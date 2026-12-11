@@ -3,16 +3,9 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
+import { sanitizeExcelCell } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
-
-const KIB_LABELS: Record<string, string> = {
-    "A": "KIB A - Tanah",
-    "B": "KIB B - Peralatan & Mesin",
-    "C": "KIB C - Gedung & Bangunan",
-    "D": "KIB D - Jalan, Irigasi & Jaringan",
-    "E": "KIB E - Aset Tetap Lainnya"
-}
 
 // GET - Export aset to Excel
 export async function GET() {
@@ -57,22 +50,22 @@ export async function GET() {
         headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } }
         headerRow.alignment = { horizontal: "center", vertical: "middle" }
 
-        // Add data rows
+        // Add data rows (with Excel formula injection sanitization)
         asetList.forEach((aset, index) => {
             worksheet.addRow({
                 no: index + 1,
-                kib: aset.kib,
-                namaAset: aset.namaAset,
-                kategori: aset.kategori,
+                kib: sanitizeExcelCell(aset.kib),
+                namaAset: sanitizeExcelCell(aset.namaAset),
+                kategori: sanitizeExcelCell(aset.kategori),
                 jumlah: aset.jumlah,
-                kondisi: aset.kondisi,
-                lokasi: aset.lokasi || "",
+                kondisi: sanitizeExcelCell(aset.kondisi),
+                lokasi: sanitizeExcelCell(aset.lokasi),
                 tahunPerolehan: aset.tahunPerolehan,
-                sumberDana: aset.sumberDana,
+                sumberDana: sanitizeExcelCell(aset.sumberDana),
                 hargaPerolehan: aset.hargaPerolehan,
                 nilaiPerUnit: aset.nilaiPerUnit || "",
-                buktiKepemilikan: aset.buktiKepemilikan || "",
-                keterangan: aset.keterangan || "",
+                buktiKepemilikan: sanitizeExcelCell(aset.buktiKepemilikan),
+                keterangan: sanitizeExcelCell(aset.keterangan),
             })
         })
 

@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
+import { sanitizeFilename } from "@/lib/security"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import ExcelJS from "exceljs"
-import path from "path"
-import fs from "fs/promises"
 
 export const dynamic = 'force-dynamic'
 
@@ -19,12 +18,19 @@ export async function GET(request: NextRequest) {
     if (!kelas) return NextResponse.json({ error: "Kelas is required" }, { status: 400 })
 
     try {
-        const schedule = await prisma.jadwalPelajaran.findMany({
-            where: {
-                kelas: Number(kelas),
-                semester: Number(semester)
-            },
-        })
+        const [schedule, schoolSettings] = await Promise.all([
+            prisma.jadwalPelajaran.findMany({
+                where: {
+                    kelas: Number(kelas),
+                    semester: Number(semester)
+                },
+            }),
+            prisma.schoolSettings.findFirst(),
+        ])
+
+        const schoolKabupaten = (schoolSettings?.kabupaten || "Purwakarta").toUpperCase()
+        const schoolName = (schoolSettings?.namaSekolah || "SDN 2 Nangerang").toUpperCase()
+        const schoolAddress = schoolSettings?.alamatSekolah || "Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174"
 
         const wb = new ExcelJS.Workbook()
         const ws = wb.addWorksheet(`Jadwal Kelas ${kelas} Sem ${semester}`)
@@ -33,7 +39,7 @@ export async function GET(request: NextRequest) {
         // Merge A1:G1 for School Name
         ws.mergeCells('A1:G1')
         const titleRow = ws.getCell('A1')
-        titleRow.value = "PEMERINTAH KABUPATEN PURWAKARTA"
+        titleRow.value = `PEMERINTAH KABUPATEN ${schoolKabupaten}`
         titleRow.alignment = { vertical: 'middle', horizontal: 'center' }
         titleRow.font = { name: 'Arial', size: 12, bold: true }
 
@@ -45,13 +51,13 @@ export async function GET(request: NextRequest) {
 
         ws.mergeCells('A3:G3')
         const schoolRow = ws.getCell('A3')
-        schoolRow.value = "SD NEGERI 2 NANGERANG"
+        schoolRow.value = schoolName
         schoolRow.alignment = { vertical: 'middle', horizontal: 'center' }
         schoolRow.font = { name: 'Arial', size: 14, bold: true }
 
         ws.mergeCells('A4:G4')
         const addressRow = ws.getCell('A4')
-        addressRow.value = "Alamat: Kp. Nangerang RT 12 RW 06 Desa Nangerang, Kec. Wanayasa, Kab. Purwakarta 41174"
+        addressRow.value = `Alamat: ${schoolAddress}`
         addressRow.alignment = { vertical: 'middle', horizontal: 'center' }
         addressRow.font = { name: 'Arial', size: 9, italic: true }
 
@@ -101,7 +107,6 @@ export async function GET(request: NextRequest) {
         headerRow.values = ['NO', 'WAKTU', 'SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT']
 
         // Styling
-        const centerStyle: Partial<ExcelJS.Style> = { alignment: { vertical: 'middle', horizontal: 'center', wrapText: true } }
         const headerStyle: Partial<ExcelJS.Style> = {
             font: { bold: true, size: 11 },
             alignment: { vertical: 'middle', horizontal: 'center' },
@@ -213,10 +218,11 @@ export async function GET(request: NextRequest) {
 
         const buffer = await wb.xlsx.writeBuffer()
 
+        const safeFileName = sanitizeFilename(`Jadwal_Kelas_${kelas}`, "Jadwal_Kelas")
         return new NextResponse(buffer, {
             headers: {
                 "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "Content-Disposition": `attachment; filename="Jadwal_Kelas_${kelas}.xlsx"`
+                "Content-Disposition": `attachment; filename="${safeFileName}.xlsx"`
             }
         })
 

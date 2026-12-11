@@ -15,10 +15,14 @@ export default function PengaturanPage() {
 
     const [school, setSchool] = useState<SchoolSettings>({
         namaSekolah: "SDN 2 Nangerang",
+        alamatSekolah: "Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174",
+        kabupaten: "Purwakarta",
+        kecamatan: "Wanayasa",
         kepalaSekolah: "",
         nipKepsek: "",
         tahunAjaran: getDefaultAcademicYear(),
         semesterAktif: 1,
+        kkm: 70,
     })
 
     const [myAccount, setMyAccount] = useState<MyAccount>({

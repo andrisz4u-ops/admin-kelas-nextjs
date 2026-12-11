@@ -5,6 +5,7 @@ import toast from "react-hot-toast"
 import { SchoolSettings } from "./types"
 import { getAcademicYearOptions } from "@/lib/academicYear"
 import { Chevron, Field } from "./SharedUI"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface SchoolSettingsSectionProps {
     school: SchoolSettings
@@ -25,6 +26,7 @@ export function SchoolSettingsSection({
     saving,
     setSaving,
 }: SchoolSettingsSectionProps) {
+    const { refreshSettings } = useSchoolSettings()
     const academicYearOptions = React.useMemo(() => {
         return getAcademicYearOptions(school.tahunAjaran)
     }, [school.tahunAjaran])
@@ -38,15 +40,26 @@ export function SchoolSettingsSection({
             return
         }
 
+        const parsedKkm = Number(school.kkm ?? 70)
+        if (!Number.isInteger(parsedKkm) || parsedKkm < 1 || parsedKkm > 100) {
+            toast.error("KKM harus bilangan bulat antara 1 sampai 100")
+            return
+        }
+
         setSaving(true)
         try {
             const res = await fetch("/api/settings/school", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(school),
+                body: JSON.stringify({ ...school, kkm: parsedKkm }),
             })
-            if (res.ok) toast.success("Informasi sekolah berhasil disimpan!")
-            else toast.error("Gagal menyimpan")
+            if (res.ok) {
+                toast.success("Informasi sekolah berhasil disimpan!")
+                await refreshSettings()
+            } else {
+                const err = await res.json().catch(() => ({}))
+                toast.error(err.error || "Gagal menyimpan")
+            }
         } catch {
             toast.error("Terjadi kesalahan")
         } finally {
@@ -140,6 +153,43 @@ export function SchoolSettingsSection({
                                 value={school.nipKepsek}
                                 onChange={(v) => setSchool({ ...school, nipKepsek: v })}
                             />
+                            <Field
+                                label="Kecamatan (Titimangsa Cetak & Export)"
+                                value={school.kecamatan || ""}
+                                onChange={(v) => setSchool({ ...school, kecamatan: v })}
+                                placeholder="Contoh: Wanayasa"
+                            />
+                            <Field
+                                label="Kabupaten / Kota"
+                                value={school.kabupaten || ""}
+                                onChange={(v) => setSchool({ ...school, kabupaten: v })}
+                                placeholder="Contoh: Purwakarta"
+                            />
+                            <div>
+                                <label htmlFor="school-kkm-input" className="block text-sm font-medium text-[var(--foreground)] mb-2">
+                                    KKM (Kriteria Ketuntasan Minimal)
+                                </label>
+                                <input
+                                    id="school-kkm-input"
+                                    type="number"
+                                    min={1}
+                                    max={100}
+                                    value={school.kkm ?? 70}
+                                    onChange={(e) => setSchool({ ...school, kkm: Number(e.target.value) })}
+                                    className="w-full px-4 py-2.5 bg-white border border-[var(--border)] rounded-lg text-sm outline-none focus:ring-1 focus:ring-black"
+                                />
+                                <p className="text-[11px] text-[var(--accents-5)] mt-1">
+                                    Dipakai sebagai ambang ketuntasan pada Input Nilai dan Rekap Nilai
+                                </p>
+                            </div>
+                            <div className="md:col-span-2">
+                                <Field
+                                    label="Alamat Lengkap Sekolah (Kop Surat & Export)"
+                                    value={school.alamatSekolah || ""}
+                                    onChange={(v) => setSchool({ ...school, alamatSekolah: v })}
+                                    placeholder="Kp. ..., Desa ..., Kec. ..., Kab. ..."
+                                />
+                            </div>
                         </div>
 
                         <div className="flex justify-end">

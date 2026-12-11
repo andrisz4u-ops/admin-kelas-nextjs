@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
+import { Prisma } from "@prisma/client"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { checkAcademicWriteAccess } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
 
@@ -32,7 +34,7 @@ export async function GET(request: NextRequest) {
         const tahunAjaranParam = searchParams.get("tahunAjaran")
         const semesterParam = searchParams.get("semester")
 
-        const whereClause: any = {}
+        const whereClause: Prisma.JurnalWhereInput = {}
         if (kelasParam && kelasParam !== "ALL") {
             whereClause.kelas = parseInt(kelasParam)
         } else if (!kelasParam && session?.user?.kelas) {
@@ -86,6 +88,25 @@ export async function POST(request: NextRequest) {
 
         // Batch creation support
         if (Array.isArray(body)) {
+            if (body.length === 0) {
+                return NextResponse.json({ error: "Data jurnal tidak boleh kosong" }, { status: 400 })
+            }
+            if (body.length > 100) {
+                return NextResponse.json({ error: "Maksimal 100 entri jurnal per batch" }, { status: 400 })
+            }
+
+            // Authorize and validate every entry before executing transaction
+            for (const item of body) {
+                const itemKelas = parseInt(String(item.kelas), 10)
+                if (!item.tanggal || !item.jamKe || !item.mapel) {
+                    return NextResponse.json({ error: "Field tanggal, jamKe, dan mapel wajib diisi" }, { status: 400 })
+                }
+                const access = checkAcademicWriteAccess(session.user, itemKelas, item.mapel)
+                if (!access.allowed) {
+                    return NextResponse.json({ error: access.error }, { status: access.status })
+                }
+            }
+
             const createdList = await prisma.$transaction(
                 body.map(item => {
                     const tanggal = parseToUTCMidnight(item.tanggal)
@@ -109,7 +130,7 @@ export async function POST(request: NextRequest) {
                             jmlHadir: item.jmlHadir !== undefined ? Number(item.jmlHadir) : null,
                             jmlTdkHadir: item.jmlTdkHadir !== undefined ? Number(item.jmlTdkHadir) : 0,
                             paraf: item.paraf || null,
-                            kelas: parseInt(item.kelas),
+                            kelas: parseInt(String(item.kelas), 10),
                             tahunAjaran,
                             semester,
                         }
@@ -138,6 +159,16 @@ export async function POST(request: NextRequest) {
             tahunAjaran: bodyTahunAjaran,
             semester: bodySemester,
         } = body
+
+        const targetKelas = parseInt(String(kelas), 10)
+        if (!tanggal || !jamKe || !mapel || !materi) {
+            return NextResponse.json({ error: "Field tanggal, jamKe, mapel, dan materi wajib diisi" }, { status: 400 })
+        }
+
+        const access = checkAcademicWriteAccess(session.user, targetKelas, mapel)
+        if (!access.allowed) {
+            return NextResponse.json({ error: access.error }, { status: access.status })
+        }
 
         const parsedTanggal = parseToUTCMidnight(tanggal)
         const autoDetected = determineTahunAjaranSemester(parsedTanggal)

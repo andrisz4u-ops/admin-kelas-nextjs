@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
+import { Prisma } from "@prisma/client"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getMapelByKelas } from "@/lib/mapelConfig"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 
-export const dynamic = 'force-dynamic'
+export const dynamic = "force-dynamic"
 
 const jenisNilaiList = ["UH1", "UH2", "UH3", "UTS", "UAS"]
 
@@ -18,20 +19,21 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5")
-        const semester = parseInt(searchParams.get("semester") || "1")
-        const mapel = searchParams.get("mapel") || "" // Optional: specific mapel
+        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
+        const semester = parseInt(searchParams.get("semester") || "1", 10)
+        const mapel = searchParams.get("mapel") || ""
         const tahunAjaranParam = searchParams.get("tahunAjaran")
 
-        // Ambil tahun ajaran aktif dari master setting jika tidak diberikan
+        if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
+            return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
+
         let tahunAjaran = tahunAjaranParam
         if (!tahunAjaran) {
             const settings = await prisma.schoolSettings.findFirst()
             tahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
         }
 
-        // Ambil data siswa: Prioritaskan RiwayatKelas untuk tahun ajaran yang dipilih,
-        // jika belum ada snapshot riwayat (misal tahun berjalan), gunakan Siswa aktif
         const riwayat = await prisma.riwayatKelas.findMany({
             where: { kelas, tahunAjaran },
             include: {
@@ -52,56 +54,66 @@ export async function GET(request: NextRequest) {
         }
 
         const studentIds = students.map((s) => s.id)
+        const safeSemester = Number.isNaN(semester) ? 1 : semester
 
-        // Query nilai berdasarkan kelas, tahunAjaran, semester, dan ID siswa terkait
-        const whereClause: any = {
+        const whereClause: Prisma.NilaiWhereInput = {
             kelas,
             tahunAjaran,
-            semester,
+            semester: safeSemester,
             siswaId: { in: studentIds },
         }
         if (mapel) {
             whereClause.mapel = mapel
         }
 
-        const nilai = await prisma.nilai.findMany({
-            where: whereClause,
-            select: {
-                siswaId: true,
-                mapel: true,
-                jenisNilai: true,
-                nilai: true,
-            },
-        })
+        const nilai =
+            studentIds.length > 0
+                ? await prisma.nilai.findMany({
+                      where: whereClause,
+                      select: {
+                          siswaId: true,
+                          mapel: true,
+                          jenisNilai: true,
+                          nilai: true,
+                      },
+                  })
+                : []
 
-        // Build recap data per student
+        // Group grades by student in O(N)
+        const nilaiByStudent = new Map<string, typeof nilai>()
+        for (const n of nilai) {
+            const list = nilaiByStudent.get(n.siswaId)
+            if (list) list.push(n)
+            else nilaiByStudent.set(n.siswaId, [n])
+        }
+
+        // Build recap data per student using consistent equal-weighted subject mean (without double rounding)
         const recap = students.map((student) => {
-            const studentNilai = nilai.filter((n) => n.siswaId === student.id)
+            const studentNilai = nilaiByStudent.get(student.id) || []
+            const nilaiByMapel: Record<string, Record<string, number>> = {}
 
-            // Group by mapel
-            const nilaiByMapel: { [mapel: string]: { [jenis: string]: number } } = {}
-
-            studentNilai.forEach((n) => {
+            for (const n of studentNilai) {
                 if (!nilaiByMapel[n.mapel]) {
                     nilaiByMapel[n.mapel] = {}
                 }
                 nilaiByMapel[n.mapel][n.jenisNilai] = n.nilai
-            })
+            }
 
-            // Calculate averages per mapel
-            const mapelAverages: { [mapel: string]: number } = {}
-            Object.keys(nilaiByMapel).forEach((m) => {
+            const mapelAverages: Record<string, number> = {}
+            const exactSubjectMeans: number[] = []
+            for (const m of Object.keys(nilaiByMapel)) {
                 const vals = Object.values(nilaiByMapel[m])
                 if (vals.length > 0) {
-                    mapelAverages[m] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)
+                    const exactMean = vals.reduce((a, b) => a + b, 0) / vals.length
+                    exactSubjectMeans.push(exactMean)
+                    mapelAverages[m] = Math.round(exactMean)
                 }
-            })
+            }
 
-            // Overall average
-            const allVals = Object.values(mapelAverages)
-            const overallAverage = allVals.length > 0
-                ? Math.round(allVals.reduce((a, b) => a + b, 0) / allVals.length)
-                : 0
+            const overallAverage =
+                exactSubjectMeans.length > 0
+                    ? Math.round(exactSubjectMeans.reduce((a, b) => a + b, 0) / exactSubjectMeans.length)
+                    : 0
 
             return {
                 id: student.id,
@@ -113,14 +125,13 @@ export async function GET(request: NextRequest) {
             }
         })
 
-        // Get mapel list for this class
         const mapelList = getMapelByKelas(kelas)
 
         return NextResponse.json({
             recap,
             meta: {
                 kelas,
-                semester,
+                semester: safeSemester,
                 tahunAjaran,
                 mapelList,
                 jenisNilaiList,

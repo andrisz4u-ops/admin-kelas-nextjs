@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { absensiService } from "@/services/absensiService"
+import { getWIBDateParts } from "@/lib/dateUtils"
 
 export const dynamic = "force-dynamic"
 
@@ -14,12 +15,22 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5")
+        const wibNow = getWIBDateParts()
+        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
         const type = searchParams.get("type") || "month" // "month" or "semester"
-        const month = parseInt(searchParams.get("month") || new Date().getMonth().toString())
-        const year = parseInt(searchParams.get("year") || new Date().getFullYear().toString())
-        const semester = parseInt(searchParams.get("semester") || "1")
+        const monthParam = searchParams.get("month")
+        const yearParam = searchParams.get("year")
+        const month = monthParam !== null ? parseInt(monthParam, 10) : wibNow.month
+        const year = yearParam !== null ? parseInt(yearParam, 10) : wibNow.year
+        const semester = parseInt(searchParams.get("semester") || "1", 10)
         const tahunAjaranParam = searchParams.get("tahunAjaran")
+
+        if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
+            return NextResponse.json({ error: "Kelas tidak valid" }, { status: 400 })
+        }
+        if (Number.isNaN(month) || month < 0 || month > 11 || Number.isNaN(year) || year < 2000 || year > 2100) {
+            return NextResponse.json({ error: "Bulan atau tahun tidak valid" }, { status: 400 })
+        }
 
         const result = await absensiService.getRekapAbsensi({
             kelas,

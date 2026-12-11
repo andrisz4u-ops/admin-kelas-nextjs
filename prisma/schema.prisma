@@ -18,20 +18,25 @@ model User {
   kelas         Int?          // 1-6, null for admin/kepsek/pengawas/guru_mapel
   mapelDiampu   String?       // For guru_mapel: comma-separated subjects (e.g., "AKPK" or "PAI")
   fotoProfilUrl String?       // Profile photo URL
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
   activityLogs   ActivityLog[]
   nilaiAuditLogs NilaiAuditLog[]
+  absensiGuru    AbsensiGuru[]
 }
 
 // School settings
 model SchoolSettings {
   id            String  @id @default("main")
   namaSekolah   String  @default("SDN 2 Nangerang")
+  alamatSekolah String? @default("Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174")
+  kabupaten     String? @default("Purwakarta")
+  kecamatan     String? @default("Wanayasa")
   kepalaSekolah String?
   nipKepsek     String?
   tahunAjaran   String  @default("2025/2026")
   semesterAktif Int     @default(1)
+  kkm           Int     @default(70)
 }
 
 // Wali kelas per class
@@ -152,6 +157,7 @@ model MapelKelas {
 model AbsensiGuru {
   id           String   @id @default(cuid())
   userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   tanggal      DateTime @db.Date
   waktuDatang  String?  // HH:MM format
   ttdDatang    String?  @db.Text // Base64 signature image
@@ -162,6 +168,7 @@ model AbsensiGuru {
 
   @@unique([userId, tanggal])
   @@index([tanggal])
+  @@index([userId])
 }
 
 // Buku perpustakaan

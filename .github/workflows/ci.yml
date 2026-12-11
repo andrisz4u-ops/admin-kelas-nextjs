@@ -33,12 +33,15 @@ jobs:
       - name: Type Check (TypeScript)
         run: npx tsc --noEmit
 
+      - name: Lint (ESLint)
+        run: npm run lint
+
       - name: Run Unit Tests
         run: npm test
 
       - name: Build Next.js Production Bundle
         env:
           DATABASE_URL: "postgresql://dummy:dummy@localhost:5432/dummy"
-          NEXTAUTH_SECRET: "SDN2Nangerang2025SecretKey123!"
+          NEXTAUTH_SECRET: "ci-build-only-dummy-secret-not-for-prod-32chars"
           NEXTAUTH_URL: "http://localhost:3000"
         run: npm run build

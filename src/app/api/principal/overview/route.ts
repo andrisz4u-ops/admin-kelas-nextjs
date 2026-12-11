@@ -1,63 +1,96 @@
-import { NextRequest, NextResponse } from "next/server"
+import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
+import { getWIBDateParts, getWIBDateString } from "@/lib/dateUtils"
+import { getDefaultAcademicYear } from "@/lib/academicYear"
 
-export const dynamic = 'force-dynamic'
+export const dynamic = "force-dynamic"
 
-// GET overview data for principal dashboard
-export async function GET(request: NextRequest) {
+// GET overview data for principal / admin / pengawas / guru_mapel dashboard
+export async function GET() {
     try {
         const session = await getServerSession(authOptions)
         if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
-        // Get today's date range (start to end of day)
-        // Force WIB/Local perspective for "Today" calculation
-        const now = new Date()
-        const wibOffset = 7 * 60 * 60 * 1000
-        const wibDate = new Date(now.getTime() + wibOffset)
+        const allowedRoles = ["admin", "kepsek", "pengawas", "guru_mapel"]
+        if (!allowedRoles.includes(session.user.role)) {
+            return NextResponse.json(
+                { error: "Forbidden: Anda tidak memiliki akses ke ringkasan sekolah." },
+                { status: 403 }
+            )
+        }
 
-        const y = wibDate.getUTCFullYear()
-        const m = wibDate.getUTCMonth()
-        const d = wibDate.getUTCDate()
+        // Pure UTC date bounds anchored to WIB (Asia/Jakarta) calendar date
+        const { year: y, month: m, day: d } = getWIBDateParts()
+        const todayWIBString = getWIBDateString()
 
         const startOfDay = new Date(Date.UTC(y, m, d, 0, 0, 0, 0))
         const endOfDay = new Date(Date.UTC(y, m, d, 23, 59, 59, 999))
+        const startOfMonth = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0))
+        const endOfMonth = new Date(Date.UTC(y, m + 1, 0, 23, 59, 59, 999))
 
-        const today = wibDate // Use WIB date as 'today' base for month calculations
+        const settings = await prisma.schoolSettings.findFirst()
+        const activeTahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
+        const activeSemester = settings?.semesterAktif || 1
 
-        // Get student count per class (only active students)
-        const studentsByClass = await prisma.siswa.groupBy({
-            by: ['kelas'],
-            where: {
-                status: 'aktif',
-                kelas: { in: [1, 2, 3, 4, 5, 6] }
-            },
-            _count: { id: true },
-            orderBy: { kelas: 'asc' }
-        })
-
-        const todayAttendance = await prisma.absensi.findMany({
-            where: {
-                tanggal: {
-                    gte: startOfDay,
-                    lte: endOfDay
+        // Run all 4 independent DB aggregations in parallel
+        const [studentsByClass, todayAttendance, journalsByClass, gradeAggByClass] = await Promise.all([
+            prisma.siswa.groupBy({
+                by: ["kelas"],
+                where: {
+                    status: "aktif",
+                    kelas: { in: [1, 2, 3, 4, 5, 6] },
                 },
-                siswa: {
-                    status: 'aktif',
-                    kelas: { in: [1, 2, 3, 4, 5, 6] }
-                }
-            },
-            select: {
-                siswaId: true,
-                status: true,
-                siswa: {
-                    select: { kelas: true }
-                }
-            }
-        })
+                _count: { id: true },
+                orderBy: { kelas: "asc" },
+            }),
+            prisma.absensi.findMany({
+                where: {
+                    tanggal: {
+                        gte: startOfDay,
+                        lte: endOfDay,
+                    },
+                    siswa: {
+                        status: "aktif",
+                        kelas: { in: [1, 2, 3, 4, 5, 6] },
+                    },
+                },
+                select: {
+                    siswaId: true,
+                    status: true,
+                    siswa: {
+                        select: { kelas: true },
+                    },
+                },
+            }),
+            prisma.jurnal.groupBy({
+                by: ["kelas"],
+                _count: { id: true },
+                where: {
+                    tanggal: {
+                        gte: startOfMonth,
+                        lte: endOfMonth,
+                    },
+                    kelas: { in: [1, 2, 3, 4, 5, 6] },
+                },
+            }),
+            // Filter strictly by active academic year & semester using SQL AVG (no full table scan in Node memory)
+            prisma.nilai.groupBy({
+                by: ["kelas"],
+                where: {
+                    tahunAjaran: activeTahunAjaran,
+                    semester: activeSemester,
+                    kelas: { in: [1, 2, 3, 4, 5, 6] },
+                    siswa: {
+                        status: "aktif",
+                    },
+                },
+                _avg: { nilai: true },
+            }),
+        ])
 
         // Process attendance by class
         const attendanceByClass: Record<number, { H: number; S: number; I: number; A: number; total: number }> = {}
@@ -66,96 +99,40 @@ export async function GET(request: NextRequest) {
         }
 
         const seenStudents = new Set<string>()
-
-        todayAttendance.forEach(a => {
+        for (const a of todayAttendance) {
             const kelas = a.siswa.kelas
-            // Robustness: Deduplicate count per student for this day
-            if (seenStudents.has(a.siswaId)) return
+            if (seenStudents.has(a.siswaId)) continue
             seenStudents.add(a.siswaId)
 
             if (attendanceByClass[kelas]) {
-                const status = a.status as 'H' | 'S' | 'I' | 'A'
-                if (['H', 'S', 'I', 'A'].includes(status)) {
+                const status = a.status as "H" | "S" | "I" | "A"
+                if (status === "H" || status === "S" || status === "I" || status === "A") {
                     attendanceByClass[kelas][status]++
                     attendanceByClass[kelas].total++
                 }
             }
-        })
-
-        // Get journal count per class for this month
-        const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1)
-        const endOfMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0)
-
-        const journalsByClass = await prisma.jurnal.groupBy({
-            by: ['kelas'],
-            _count: { id: true },
-            where: {
-                tanggal: {
-                    gte: startOfMonth,
-                    lte: endOfMonth
-                },
-                kelas: { in: [1, 2, 3, 4, 5, 6] }
-            }
-        })
-
-        // Get grade summary per class
-        const gradesByClass = await prisma.nilai.findMany({
-            where: {
-                siswa: {
-                    status: 'aktif',
-                    kelas: { in: [1, 2, 3, 4, 5, 6] }
-                }
-            },
-            select: {
-                nilai: true,
-                siswa: {
-                    select: { kelas: true }
-                }
-            }
-        })
-
-        const gradeAverageByClass: Record<number, { total: number; count: number; avg: number }> = {}
-        for (let kelas = 1; kelas <= 6; kelas++) {
-            gradeAverageByClass[kelas] = { total: 0, count: 0, avg: 0 }
         }
 
-        gradesByClass.forEach(n => {
-            const kelas = n.siswa.kelas
-            if (gradeAverageByClass[kelas]) {
-                gradeAverageByClass[kelas].total += n.nilai
-                gradeAverageByClass[kelas].count++
-            }
-        })
+        const studentCountMap = new Map(studentsByClass.map((s) => [s.kelas, s._count.id]))
+        const journalCountMap = new Map(journalsByClass.map((j) => [j.kelas, j._count.id]))
+        const gradeAvgMap = new Map(
+            gradeAggByClass.map((g) => [g.kelas, g._avg.nilai !== null ? Math.round(g._avg.nilai) : 0])
+        )
 
-        // Calculate averages
-        Object.keys(gradeAverageByClass).forEach(k => {
-            const kelas = parseInt(k)
-            if (gradeAverageByClass[kelas].count > 0) {
-                gradeAverageByClass[kelas].avg = Math.round(
-                    gradeAverageByClass[kelas].total / gradeAverageByClass[kelas].count
-                )
-            }
-        })
-
-        // Build summary data
         const classSummary = []
         for (let kelas = 1; kelas <= 6; kelas++) {
-            const studentCount = studentsByClass.find(s => s.kelas === kelas)?._count?.id || 0
-            const journalCount = journalsByClass.find(j => j.kelas === kelas)?._count?.id || 0
-
             classSummary.push({
                 kelas,
-                totalSiswa: studentCount,
+                totalSiswa: studentCountMap.get(kelas) || 0,
                 hadir: attendanceByClass[kelas]?.H || 0,
                 sakit: attendanceByClass[kelas]?.S || 0,
                 izin: attendanceByClass[kelas]?.I || 0,
                 alpha: attendanceByClass[kelas]?.A || 0,
-                jurnalBulanIni: journalCount,
-                rataRataNilai: gradeAverageByClass[kelas]?.avg || 0,
+                jurnalBulanIni: journalCountMap.get(kelas) || 0,
+                rataRataNilai: gradeAvgMap.get(kelas) || 0,
             })
         }
 
-        // Get total overview
         const totalStudents = studentsByClass.reduce((sum, s) => sum + s._count.id, 0)
         const totalHadir = Object.values(attendanceByClass).reduce((sum, a) => sum + a.H, 0)
         const totalTidakHadir = Object.values(attendanceByClass).reduce((sum, a) => sum + a.S + a.I + a.A, 0)
@@ -167,7 +144,9 @@ export async function GET(request: NextRequest) {
                 totalHadir,
                 totalTidakHadir,
                 totalJurnal,
-                date: today.toISOString(),
+                date: todayWIBString,
+                tahunAjaran: activeTahunAjaran,
+                semester: activeSemester,
             },
             classSummary,
         })

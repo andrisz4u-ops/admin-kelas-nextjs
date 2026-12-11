@@ -16,6 +16,7 @@ interface SchoolInfo {
 }
 
 interface WaliKelas {
+    kelas?: number
     nama: string
     nip: string
 }
@@ -72,7 +73,7 @@ export default function DashboardPage() {
                     const waliRes = await fetch("/api/settings/wali-kelas")
                     if (waliRes.ok) {
                         const allWali = await waliRes.json()
-                        const found = allWali.find((w: any) => w.kelas === userKelas)
+                        const found = allWali.find((w: WaliKelas) => w.kelas === userKelas)
                         if (found) setMyWaliInfo(found)
                     }
                 }
@@ -231,9 +232,6 @@ export default function DashboardPage() {
                             </thead>
                             <tbody className="divide-y divide-[var(--border)]">
                                 {classSummary.map((cs) => {
-                                    const attendanceRate = cs.totalSiswa > 0
-                                        ? Math.round((cs.hadir / cs.totalSiswa) * 100)
-                                        : 0
                                     return (
                                         <tr key={cs.kelas} className="hover:bg-[var(--accents-1)] transition-colors">
                                             <td className="px-4 py-3">
@@ -374,10 +372,10 @@ export default function DashboardPage() {
                         </div>
                         <div className="flex-1 min-w-0">
                             <p className="text-[10px] font-semibold text-[var(--accents-5)] uppercase tracking-wider">
-                                {isAdmin ? "Role Anda" : `Wali Kelas ${userKelas || "-"}`}
+                                {isAdmin ? "Role Anda" : isGuruMapel ? "Guru Mata Pelajaran" : `Wali Kelas ${userKelas || "-"}`}
                             </p>
                             <p className="text-sm font-medium text-[var(--foreground)] truncate">
-                                {isAdmin ? "Administrator" : myWaliInfo?.nama || "-"}
+                                {isAdmin ? "Administrator" : isGuruMapel ? (session?.user?.mapelDiampu || session?.user?.name || "-") : myWaliInfo?.nama || "-"}
                             </p>
                         </div>
                     </div>
@@ -454,18 +452,20 @@ export default function DashboardPage() {
                         </svg>
                     </Link>
 
-                    <Link href="/dashboard/siswa" className="turbo-card p-5 flex items-center gap-4 hover:border-black hover:shadow-md transition-all group">
-                        <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-blue-100 to-blue-200 flex items-center justify-center text-3xl group-hover:scale-105 transition-transform">
-                            👥
-                        </div>
-                        <div className="flex-1">
-                            <h3 className="font-semibold text-[var(--foreground)] group-hover:text-blue-700">Data Siswa</h3>
-                            <p className="text-sm text-[var(--accents-5)]">Kelola data siswa kelas {userKelas || "Anda"}</p>
-                        </div>
-                        <svg className="w-5 h-5 text-[var(--accents-4)] group-hover:text-black group-hover:translate-x-1 transition-all" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                        </svg>
-                    </Link>
+                    {!isGuruMapel && (
+                        <Link href="/dashboard/siswa" className="turbo-card p-5 flex items-center gap-4 hover:border-black hover:shadow-md transition-all group">
+                            <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-blue-100 to-blue-200 flex items-center justify-center text-3xl group-hover:scale-105 transition-transform">
+                                👥
+                            </div>
+                            <div className="flex-1">
+                                <h3 className="font-semibold text-[var(--foreground)] group-hover:text-blue-700">Data Siswa</h3>
+                                <p className="text-sm text-[var(--accents-5)]">Kelola data siswa kelas {userKelas || "Anda"}</p>
+                            </div>
+                            <svg className="w-5 h-5 text-[var(--accents-4)] group-hover:text-black group-hover:translate-x-1 transition-all" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                            </svg>
+                        </Link>
+                    )}
                 </div>
             )}
         </div>

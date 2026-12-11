@@ -3,10 +3,15 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
+import { extractExcelCellText, parseIndonesianNumber } from "@/lib/security"
+
+export const dynamic = "force-dynamic"
 
 const VALID_KIB = ["A", "B", "C", "D", "E"]
 const VALID_KONDISI = ["Baik", "Rusak Ringan", "Rusak Berat"]
 const VALID_SUMBER_DANA = ["BOS Reguler", "BOS Kinerja", "Hibah Pusat", "Hibah Pemda", "Komite", "Lainnya"]
+const MAX_EXCEL_BYTES = 5 * 1024 * 1024 // 5MB
+const MAX_IMPORT_ROWS = 2000
 
 // POST - Import aset from Excel
 export async function POST(request: Request) {
@@ -21,10 +26,18 @@ export async function POST(request: Request) {
         }
 
         const formData = await request.formData()
-        const file = formData.get("file") as File
+        const file = formData.get("file")
 
-        if (!file) {
+        if (!file || !(file instanceof File)) {
             return NextResponse.json({ error: "No file provided" }, { status: 400 })
+        }
+
+        if (file.size === 0 || file.size > MAX_EXCEL_BYTES) {
+            return NextResponse.json({ error: "Ukuran file Excel maksimal 5MB." }, { status: 400 })
+        }
+
+        if (file.name && !file.name.toLowerCase().endsWith(".xlsx")) {
+            return NextResponse.json({ error: "Format file harus .xlsx" }, { status: 400 })
         }
 
         // Read file buffer
@@ -39,6 +52,13 @@ export async function POST(request: Request) {
         const worksheet = workbook.worksheets[0]
         if (!worksheet) {
             return NextResponse.json({ error: "No worksheet found" }, { status: 400 })
+        }
+
+        if (worksheet.rowCount > MAX_IMPORT_ROWS + 1) {
+            return NextResponse.json(
+                { error: `Maksimal ${MAX_IMPORT_ROWS} baris data per file Excel.` },
+                { status: 400 }
+            )
         }
 
         const asetToImport: {
@@ -56,41 +76,44 @@ export async function POST(request: Request) {
             keterangan: string | null
         }[] = []
 
+        const currentYear = new Date().getFullYear()
+
         // Skip header row (row 1), start from row 2
         worksheet.eachRow((row, rowNumber) => {
             if (rowNumber === 1) return // Skip header
 
-            const kib = row.getCell(2).value?.toString()?.trim()?.toUpperCase()
-            const namaAset = row.getCell(3).value?.toString()?.trim()
-            const kategori = row.getCell(4).value?.toString()?.trim()
+            const kib = extractExcelCellText(row.getCell(2).value).toUpperCase()
+            const namaAset = extractExcelCellText(row.getCell(3).value)
+            const kategori = extractExcelCellText(row.getCell(4).value)
 
             if (!namaAset || !kib || !kategori) return // Skip empty rows
-
-            // Validate KIB
             if (!VALID_KIB.includes(kib)) return
 
-            const jumlahVal = row.getCell(5).value
-            const jumlah = jumlahVal ? parseInt(jumlahVal.toString()) || 1 : 1
+            const jumlahParsed = parseIndonesianNumber(row.getCell(5).value)
+            const jumlah = jumlahParsed && jumlahParsed > 0 ? Math.round(jumlahParsed) : 1
 
-            let kondisi = row.getCell(6).value?.toString()?.trim() || "Baik"
+            let kondisi = extractExcelCellText(row.getCell(6).value) || "Baik"
             if (!VALID_KONDISI.includes(kondisi)) kondisi = "Baik"
 
-            const lokasi = row.getCell(7).value?.toString()?.trim() || null
+            const lokasi = extractExcelCellText(row.getCell(7).value) || null
 
-            const tahunVal = row.getCell(8).value
-            const tahunPerolehan = tahunVal ? parseInt(tahunVal.toString()) : new Date().getFullYear()
+            const tahunParsed = parseIndonesianNumber(row.getCell(8).value)
+            const tahunPerolehan =
+                tahunParsed && tahunParsed >= 1950 && tahunParsed <= currentYear + 1
+                    ? Math.round(tahunParsed)
+                    : currentYear
 
-            let sumberDana = row.getCell(9).value?.toString()?.trim() || "BOS Reguler"
+            let sumberDana = extractExcelCellText(row.getCell(9).value) || "BOS Reguler"
             if (!VALID_SUMBER_DANA.includes(sumberDana)) sumberDana = "BOS Reguler"
 
-            const hargaVal = row.getCell(10).value
-            const hargaPerolehan = hargaVal ? parseFloat(hargaVal.toString().replace(/[,\.]/g, m => m === ',' ? '' : '.')) || 0 : 0
+            const hargaParsed = parseIndonesianNumber(row.getCell(10).value)
+            const hargaPerolehan = hargaParsed !== null && hargaParsed >= 0 ? hargaParsed : 0
 
-            const nilaiVal = row.getCell(11).value
-            const nilaiPerUnit = nilaiVal ? parseFloat(nilaiVal.toString().replace(/[,\.]/g, m => m === ',' ? '' : '.')) : null
+            const nilaiParsed = parseIndonesianNumber(row.getCell(11).value)
+            const nilaiPerUnit = nilaiParsed !== null && nilaiParsed >= 0 ? nilaiParsed : null
 
-            const buktiKepemilikan = row.getCell(12).value?.toString()?.trim() || null
-            const keterangan = row.getCell(13).value?.toString()?.trim() || null
+            const buktiKepemilikan = extractExcelCellText(row.getCell(12).value) || null
+            const keterangan = extractExcelCellText(row.getCell(13).value) || null
 
             asetToImport.push({
                 namaAset,
@@ -99,10 +122,10 @@ export async function POST(request: Request) {
                 jumlah,
                 kondisi,
                 lokasi,
-                tahunPerolehan: isNaN(tahunPerolehan) ? new Date().getFullYear() : tahunPerolehan,
+                tahunPerolehan,
                 sumberDana,
-                hargaPerolehan: isNaN(hargaPerolehan) ? 0 : hargaPerolehan,
-                nilaiPerUnit: nilaiPerUnit && !isNaN(nilaiPerUnit) ? nilaiPerUnit : null,
+                hargaPerolehan,
+                nilaiPerUnit,
                 buktiKepemilikan,
                 keterangan,
             })
@@ -112,7 +135,6 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: "No valid data found in file" }, { status: 400 })
         }
 
-        // Insert all assets
         const result = await prisma.aset.createMany({
             data: asetToImport,
             skipDuplicates: true,
@@ -121,7 +143,7 @@ export async function POST(request: Request) {
         return NextResponse.json({
             success: true,
             imported: result.count,
-            message: `Berhasil import ${result.count} aset`
+            message: `Berhasil import ${result.count} aset`,
         })
     } catch (error) {
         console.error("Error importing aset:", error)

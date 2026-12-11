@@ -1,9 +1,10 @@
 "use client"
 
-import React from "react"
+import React, { useState } from "react"
 import toast from "react-hot-toast"
 import { DbInfo } from "./types"
 import { Chevron } from "./SharedUI"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 
 interface DatabaseSectionProps {
     dbInfo: DbInfo | null
@@ -49,8 +50,16 @@ export function DatabaseSection({
         }
     }
 
-    const handleDbAction = async (action: string, confirmMessage: string) => {
-        if (!confirm(confirmMessage)) return
+    const [pendingAction, setPendingAction] = useState<{ action: string; message: string } | null>(null)
+
+    const handleDbAction = (action: string, confirmMessage: string) => {
+        setPendingAction({ action, message: confirmMessage })
+    }
+
+    const executeDbAction = async () => {
+        if (!pendingAction) return
+        const { action } = pendingAction
+        setPendingAction(null)
 
         setSaving(true)
         try {
@@ -203,6 +212,16 @@ export function DatabaseSection({
                     </div>
                 </div>
             )}
+            <ConfirmDialog
+                open={!!pendingAction}
+                title="Konfirmasi Operasi Database"
+                message={pendingAction?.message || ""}
+                confirmLabel="Ya, Eksekusi"
+                variant="danger"
+                loading={saving}
+                onConfirm={executeDbAction}
+                onCancel={() => setPendingAction(null)}
+            />
         </div>
     )
 }

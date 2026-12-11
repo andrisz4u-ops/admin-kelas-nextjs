@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma"
-import { parseToUTCMidnight } from "@/lib/dateUtils"
+import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
 import { getSchoolDays, getSemesterRange, getMonthRange } from "@/lib/schoolCalendar"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 
@@ -166,14 +166,13 @@ export const absensiService = {
         const { kelas, type, month, year, semester, tahunAjaranParam } = params
 
         const defaultYear = getDefaultAcademicYear()
-        const [schoolSettings, kalenderConfig] = await Promise.all([
-            prisma.schoolSettings.findFirst(),
-            prisma.kalenderConfig.findUnique({
-                where: { tahunAjaran: tahunAjaranParam || defaultYear },
-            }),
-        ])
-
+        // Resolve currentAcademicYear FIRST before querying kalenderConfig
+        const schoolSettings = await prisma.schoolSettings.findFirst()
         const currentAcademicYear = tahunAjaranParam || schoolSettings?.tahunAjaran || defaultYear
+
+        const kalenderConfig = await prisma.kalenderConfig.findUnique({
+            where: { tahunAjaran: currentAcademicYear },
+        })
 
         let startDate: Date, endDate: Date
 
@@ -184,11 +183,13 @@ export const absensiService = {
         } else {
             if (kalenderConfig) {
                 if (semester === 1) {
-                    startDate = kalenderConfig.semester1Mulai
-                    endDate = kalenderConfig.semester1Selesai
+                    startDate = parseToUTCMidnight(kalenderConfig.semester1Mulai)
+                    const s1End = parseToUTCMidnight(kalenderConfig.semester1Selesai)
+                    endDate = new Date(s1End.getTime() + 24 * 60 * 60 * 1000 - 1)
                 } else {
-                    startDate = kalenderConfig.semester2Mulai
-                    endDate = kalenderConfig.semester2Selesai
+                    startDate = parseToUTCMidnight(kalenderConfig.semester2Mulai)
+                    const s2End = parseToUTCMidnight(kalenderConfig.semester2Selesai)
+                    endDate = new Date(s2End.getTime() + 24 * 60 * 60 * 1000 - 1)
                 }
             } else {
                 const range = getSemesterRange(semester, semester === 1 ? year : year - 1, currentAcademicYear)
@@ -249,55 +250,57 @@ export const absensiService = {
         if (dbHolidayEvents.length > 0) {
             const holidaySet = new Set<string>()
             for (const ev of dbHolidayEvents) {
-                const cur = new Date(ev.tanggalMulai)
-                const stop = ev.tanggalSelesai ? new Date(ev.tanggalSelesai) : new Date(ev.tanggalMulai)
-                while (cur <= stop) {
-                    holidaySet.add(cur.toISOString().split("T")[0])
-                    cur.setDate(cur.getDate() + 1)
+                const cur = parseToUTCMidnight(ev.tanggalMulai)
+                const stop = ev.tanggalSelesai ? parseToUTCMidnight(ev.tanggalSelesai) : cur
+                let guard = 0
+                while (cur <= stop && guard < 400) {
+                    holidaySet.add(formatUTCDateString(cur))
+                    cur.setUTCDate(cur.getUTCDate() + 1)
+                    guard++
                 }
             }
-            const curDate = new Date(startDate)
-            while (curDate <= endDate) {
-                const day = curDate.getDay()
-                const dateStr = curDate.toISOString().split("T")[0]
+            const curDate = parseToUTCMidnight(startDate)
+            const stopDate = parseToUTCMidnight(endDate)
+            let guard = 0
+            while (curDate <= stopDate && guard < 400) {
+                const day = curDate.getUTCDay()
+                const dateStr = formatUTCDateString(curDate)
                 if (day !== 0 && day !== 6 && !holidaySet.has(dateStr)) {
                     totalSchoolDays++
                 }
-                curDate.setDate(curDate.getDate() + 1)
+                curDate.setUTCDate(curDate.getUTCDate() + 1)
+                guard++
             }
         } else {
             const schoolDays = getSchoolDays(startDate, endDate, currentAcademicYear)
             totalSchoolDays = schoolDays.length
         }
 
-        const recordedDates = new Set(
-            absensi.map((a) => {
-                const d = a.tanggal
-                const y = d.getUTCFullYear()
-                const m = String(d.getUTCMonth() + 1).padStart(2, "0")
-                const day = String(d.getUTCDate()).padStart(2, "0")
-                return `${y}-${m}-${day}`
-            })
-        )
+        const recordedDates = new Set(absensi.map((a) => formatUTCDateString(a.tanggal)))
+
+        // Group absensi by siswaId in O(N) instead of O(Students * Records)
+        const absensiByStudent = new Map<string, typeof absensi>()
+        for (const a of absensi) {
+            const list = absensiByStudent.get(a.siswaId)
+            if (list) {
+                list.push(a)
+            } else {
+                absensiByStudent.set(a.siswaId, [a])
+            }
+        }
 
         // Agregasi per siswa
         const recap = students.map((student) => {
-            const studentAbsensi = absensi.filter((a) => a.siswaId === student.id)
+            const studentAbsensi = absensiByStudent.get(student.id) || []
             const dailyLogs: Record<string, string> = {}
-            studentAbsensi.forEach((a) => {
-                const d = a.tanggal
-                const y = d.getUTCFullYear()
-                const m = String(d.getUTCMonth() + 1).padStart(2, "0")
-                const day = String(d.getUTCDate()).padStart(2, "0")
-                dailyLogs[`${y}-${m}-${day}`] = a.status
-            })
-
             const counts = { H: 0, S: 0, I: 0, A: 0 }
-            studentAbsensi.forEach((a) => {
+
+            for (const a of studentAbsensi) {
+                dailyLogs[formatUTCDateString(a.tanggal)] = a.status
                 if (a.status in counts) {
                     counts[a.status as keyof typeof counts]++
                 }
-            })
+            }
 
             const totalRecorded = counts.H + counts.S + counts.I + counts.A
             const baseDays = Math.max(Math.min(recordedDates.size, totalSchoolDays), totalRecorded)

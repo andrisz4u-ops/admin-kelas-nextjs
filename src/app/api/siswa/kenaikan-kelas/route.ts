@@ -14,6 +14,9 @@ export async function GET() {
         if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
+        if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+        }
 
         // Count active students per class
         const counts = await prisma.siswa.groupBy({
@@ -50,6 +53,9 @@ export async function POST(request: NextRequest) {
         if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
+        if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+        }
 
         if (session.user.role !== "admin") {
             return NextResponse.json({ error: "Hanya admin yang dapat memproses kenaikan kelas" }, { status: 403 })
@@ -71,6 +77,14 @@ export async function POST(request: NextRequest) {
         })
     } catch (error) {
         console.error("Error processing kenaikan kelas:", error)
-        return NextResponse.json({ error: "Gagal memproses kenaikan kelas" }, { status: 500 })
+        const message = error instanceof Error ? error.message : "Gagal memproses kenaikan kelas"
+        const isClientError =
+            message.includes("Format tahun ajaran") ||
+            message.includes("sama dengan tahun ajaran aktif") ||
+            message.includes("sudah pernah diproses")
+        return NextResponse.json(
+            { error: isClientError ? message : "Gagal memproses kenaikan kelas" },
+            { status: isClientError ? 409 : 500 }
+        )
     }
 }

@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, Fragment } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 
 const PRESET_TIMES = [
     { jam: 0, waktu: "06.25 - 07.00" },
@@ -58,8 +59,12 @@ export default function JadwalPage() {
             .catch(() => {})
     }, [])
 
-    // Lock kelas untuk wali kelas biasa, izinkan admin, pengawas, kepsek, guru_mapel pilih kelas
+    // Lock kelas untuk wali kelas biasa; izinkan admin, pengawas, kepsek, guru_mapel pilih kelas (hanya inisialisasi, tanpa mengunci dropdown)
     useEffect(() => {
+        if (!canSelectKelas && userKelas) {
+            setKelas(userKelas)
+            return
+        }
         if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search)
             const qKelas = params.get("kelas")
@@ -68,12 +73,10 @@ export default function JadwalPage() {
                 return
             }
         }
-        if (!canSelectKelas && userKelas) {
+        if (userKelas) {
             setKelas(userKelas)
-        } else if (!kelas) {
-            setKelas(userKelas || 1)
         }
-    }, [canSelectKelas, userKelas, kelas])
+    }, [canSelectKelas, userKelas])
 
 
     const [schedule, setSchedule] = useState<ScheduleItem[]>([])
@@ -94,7 +97,7 @@ export default function JadwalPage() {
                 const data = await res.json()
                 setSchedule(data)
             }
-        } catch (error) {
+        } catch {
             toast.error("Gagal memuat jadwal")
         } finally {
             setLoading(false)
@@ -168,7 +171,7 @@ export default function JadwalPage() {
             } else {
                 toast.error("Gagal menyimpan jadwal")
             }
-        } catch (error) {
+        } catch {
             toast.error("Terjadi kesalahan")
         }
     }
@@ -186,7 +189,7 @@ export default function JadwalPage() {
             } else {
                 toast.error("Gagal menghapus")
             }
-        } catch (error) {
+        } catch {
             toast.error("Terjadi kesalahan")
         }
     }
@@ -198,11 +201,17 @@ export default function JadwalPage() {
         setIsDeleteModalOpen(true)
     }
 
-    const handleCopyFromSemester = async (fromSem: number) => {
+    const [pendingCopyFromSem, setPendingCopyFromSem] = useState<number | null>(null)
+
+    const handleCopyFromSemester = (fromSem: number) => {
         if (isReadOnly || (!isAdmin && !isGuru)) return
-        if (!confirm(`Salin semua jadwal dari Semester ${fromSem} ke Semester ${semester}? Jadwal di semester ${semester} yang bertabrakan akan ditimpa.`)) {
-            return
-        }
+        setPendingCopyFromSem(fromSem)
+    }
+
+    const executeCopyFromSemester = async () => {
+        if (pendingCopyFromSem === null) return
+        const fromSem = pendingCopyFromSem
+        setPendingCopyFromSem(null)
         try {
             setCopying(true)
             const res = await fetch("/api/jadwal", {
@@ -222,7 +231,7 @@ export default function JadwalPage() {
             } else {
                 toast.error(data.error || "Gagal menyalin jadwal")
             }
-        } catch (error) {
+        } catch {
             toast.error("Terjadi kesalahan saat menyalin jadwal")
         } finally {
             setCopying(false)
@@ -414,8 +423,8 @@ export default function JadwalPage() {
                                                             )}
                                                         </div>
                                                     ) : (
-                                                        <div className="w-full h-full flex items-center justify-center opacity-0 group-hover:opacity-100">
-                                                            <span className="text-[10px] text-[var(--accents-4)]">+</span>
+                                                        <div className="w-full h-full flex items-center justify-center opacity-40 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                                            <span className="text-xs text-[var(--accents-4)]" aria-hidden="true">+</span>
                                                         </div>
                                                     )}
                                                 </td>
@@ -549,6 +558,16 @@ export default function JadwalPage() {
                     </div>
                 </div>
             )}
+            <ConfirmDialog
+                open={pendingCopyFromSem !== null}
+                title="Salin Jadwal Antar Semester"
+                message={`Salin semua jadwal dari Semester ${pendingCopyFromSem ?? ""} ke Semester ${semester}?\nJadwal di Semester ${semester} yang bertabrakan akan ditimpa.`}
+                confirmLabel="Ya, Salin Jadwal"
+                variant="warning"
+                loading={copying}
+                onConfirm={executeCopyFromSemester}
+                onCancel={() => setPendingCopyFromSem(null)}
+            />
         </div>
     )
 }

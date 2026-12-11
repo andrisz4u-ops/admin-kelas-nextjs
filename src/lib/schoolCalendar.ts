@@ -5,16 +5,16 @@ export const SCHOOL_CALENDAR_2025_2026 = {
     // Tahun Ajaran
     academicYear: "2025/2026",
 
-    // Semester 1: 14 Juli 2025 - 24 Desember 2025
+    // Semester 1: 14 Juli 2025 - 24 Desember 2025 (Pure UTC bounds)
     semester1: {
-        start: new Date(2025, 6, 14), // 14 Juli 2025
-        end: new Date(2025, 11, 24),  // 24 Desember 2025
+        start: new Date(Date.UTC(2025, 6, 14, 0, 0, 0, 0)),
+        end: new Date(Date.UTC(2025, 11, 24, 23, 59, 59, 999)),
     },
 
-    // Semester 2: 12 Januari 2026 - 26 Juni 2026
+    // Semester 2: 12 Januari 2026 - 26 Juni 2026 (Pure UTC bounds)
     semester2: {
-        start: new Date(2026, 0, 12), // 12 Januari 2026
-        end: new Date(2026, 5, 26),   // 26 Juni 2026
+        start: new Date(Date.UTC(2026, 0, 12, 0, 0, 0, 0)),
+        end: new Date(Date.UTC(2026, 5, 26, 23, 59, 59, 999)),
     },
 
     // Hari Libur Nasional dan Sekolah (format: "YYYY-MM-DD")
@@ -88,16 +88,19 @@ export const getCalendar = (tahunAjaran: string) => {
     return SCHOOL_CALENDAR_2025_2026
 }
 
-// Helper function: Check if a date is a holiday (defaults to 2026/2027)
+// Helper function: Check if a date is a holiday (Pure UTC to prevent WIB/UTC 1-day shift)
 export function isHoliday(date: Date, tahunAjaran: string = "2026/2027"): boolean {
-    const dateStr = date.toISOString().split('T')[0]
+    const y = date.getUTCFullYear()
+    const m = String(date.getUTCMonth() + 1).padStart(2, "0")
+    const d = String(date.getUTCDate()).padStart(2, "0")
+    const dateStr = `${y}-${m}-${d}`
     const calendar = getCalendar(tahunAjaran)
     return calendar.holidays.includes(dateStr)
 }
 
-// Helper function: Check if a date is a weekend (Saturday or Sunday)
+// Helper function: Check if a date is a weekend (Saturday or Sunday, Pure UTC)
 export function isWeekend(date: Date): boolean {
-    const day = date.getDay()
+    const day = date.getUTCDay()
     return day === 0 || day === 6 // Sunday = 0, Saturday = 6
 }
 
@@ -109,12 +112,12 @@ export function isSchoolDay(date: Date, tahunAjaran: string = "2026/2027"): bool
 export const SCHOOL_CALENDAR_2026_2027 = {
     academicYear: "2026/2027",
     semester1: {
-        start: new Date(2026, 6, 13), // Assuming July 13th start based on MPLS
-        end: new Date(2026, 11, 23), // Assuming end before SAS
+        start: new Date(Date.UTC(2026, 6, 13, 0, 0, 0, 0)),
+        end: new Date(Date.UTC(2026, 11, 23, 23, 59, 59, 999)),
     },
     semester2: {
-        start: new Date(2027, 0, 11), // Assuming Jan 11 start
-        end: new Date(2027, 5, 25), // Assuming late June end
+        start: new Date(Date.UTC(2027, 0, 11, 0, 0, 0, 0)),
+        end: new Date(Date.UTC(2027, 5, 25, 23, 59, 59, 999)),
     },
     holidays: [
         "2026-07-01", // LAS
@@ -171,23 +174,24 @@ export const SCHOOL_CALENDAR_2026_2027 = {
     ]
 }
 
-// Helper function: Get all school days in a date range
+// Helper function: Get all school days in a date range (Pure UTC iteration)
 export function getSchoolDays(startDate: Date, endDate: Date, tahunAjaran: string = "2026/2027"): Date[] {
     const days: Date[] = []
-    const current = new Date(startDate)
+    const current = new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate(), 0, 0, 0, 0))
+    const stop = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate(), 23, 59, 59, 999))
 
-    while (current <= endDate) {
+    while (current <= stop) {
         if (isSchoolDay(current, tahunAjaran)) {
             days.push(new Date(current))
         }
-        current.setDate(current.getDate() + 1)
+        current.setUTCDate(current.getUTCDate() + 1)
     }
 
     return days
 }
 
 // Helper function: Get semester date range
-export function getSemesterRange(semester: number, year: number, tahunAjaran: string = "2026/2027"): { start: Date; end: Date } {
+export function getSemesterRange(semester: number, _year: number, tahunAjaran: string = "2026/2027"): { start: Date; end: Date } {
     const calendar = getCalendar(tahunAjaran)
     if (semester === 1) {
         return calendar.semester1
@@ -196,10 +200,10 @@ export function getSemesterRange(semester: number, year: number, tahunAjaran: st
     }
 }
 
-// Helper function: Get month date range
+// Helper function: Get month date range (Pure UTC full month bounds including last day)
 export function getMonthRange(month: number, year: number): { start: Date; end: Date } {
     return {
-        start: new Date(year, month, 1),
-        end: new Date(year, month + 1, 0), // Last day of month
+        start: new Date(Date.UTC(year, month, 1, 0, 0, 0, 0)),
+        end: new Date(Date.UTC(year, month + 1, 0, 23, 59, 59, 999)),
     }
 }

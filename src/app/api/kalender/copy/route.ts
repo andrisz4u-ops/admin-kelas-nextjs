@@ -41,10 +41,11 @@ export async function POST(request: NextRequest) {
             message: result.message,
             copiedCount: result.copiedCount,
         })
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error("Error copying kalender:", error)
+        const message = error instanceof Error ? error.message : "Gagal menduplikasi kalender akademik"
         return NextResponse.json(
-            { error: error.message || "Gagal menduplikasi kalender akademik" },
+            { error: message },
             { status: 500 }
         )
     }

@@ -4,6 +4,7 @@ import React, { useState, useRef } from "react"
 import toast from "react-hot-toast"
 import { MyAccount } from "./types"
 import { Chevron, Field } from "./SharedUI"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 
 interface MyAccountSectionProps {
     myAccount: MyAccount
@@ -13,7 +14,7 @@ interface MyAccountSectionProps {
     isAdmin: boolean
     saving: boolean
     setSaving: (saving: boolean) => void
-    updateSession: (data: any) => Promise<any>
+    updateSession: (data?: Record<string, unknown>) => Promise<unknown>
 }
 
 function compressImage(file: File, maxWidth = 400, maxHeight = 400, quality = 0.8): Promise<string> {
@@ -78,8 +79,8 @@ export function MyAccountSection({
         const file = e.target.files?.[0]
         if (!file) return
 
-        if (file.size > 5 * 1024 * 1024) {
-            toast.error("Ukuran foto maksimal 5MB")
+        if (file.size > 2 * 1024 * 1024) {
+            toast.error("Ukuran foto maksimal 2MB")
             return
         }
 
@@ -106,17 +107,23 @@ export function MyAccountSection({
             setMyAccount(prev => ({ ...prev, fotoProfilUrl: compressedDataUrl }))
             await updateSession({ fotoProfilUrl: compressedDataUrl })
             toast.success("Foto profil berhasil diperbarui!")
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.error("Upload error:", error)
-            toast.error(error.message || "Gagal mengunggah foto profil")
+            toast.error(error instanceof Error ? error.message : "Gagal mengunggah foto profil")
         } finally {
             setUploadingFoto(false)
             if (fileInputRef.current) fileInputRef.current.value = ""
         }
     }
 
-    const handleHapusFoto = async () => {
-        if (!confirm("Hapus foto profil Anda?")) return
+    const [confirmDeletePhoto, setConfirmDeletePhoto] = useState(false)
+
+    const handleHapusFoto = () => {
+        setConfirmDeletePhoto(true)
+    }
+
+    const executeHapusFoto = async () => {
+        setConfirmDeletePhoto(false)
 
         try {
             setUploadingFoto(true)
@@ -131,8 +138,8 @@ export function MyAccountSection({
             setMyAccount(prev => ({ ...prev, fotoProfilUrl: "" }))
             await updateSession({ fotoProfilUrl: null })
             toast.success("Foto profil berhasil dihapus")
-        } catch (error: any) {
-            toast.error(error.message || "Gagal menghapus foto")
+        } catch (error: unknown) {
+            toast.error(error instanceof Error ? error.message : "Gagal menghapus foto")
         } finally {
             setUploadingFoto(false)
         }
@@ -156,7 +163,7 @@ export function MyAccountSection({
 
         setSaving(true)
         try {
-            const bodyPayload: any = {
+            const bodyPayload: Record<string, string> = {
                 name: myAccount.name,
             }
             if (isAdmin) {
@@ -408,6 +415,16 @@ export function MyAccountSection({
                     </div>
                 </div>
             )}
+            <ConfirmDialog
+                open={confirmDeletePhoto}
+                title="Hapus Foto Profil"
+                message="Hapus foto profil Anda saat ini?"
+                confirmLabel="Hapus Foto"
+                variant="danger"
+                loading={uploadingFoto}
+                onConfirm={executeHapusFoto}
+                onCancel={() => setConfirmDeletePhoto(false)}
+            />
         </div>
     )
 }

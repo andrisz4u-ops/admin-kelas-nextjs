@@ -100,11 +100,18 @@ export function RekapFilterBar({
                             onChange={(e) => setYear(Number(e.target.value))}
                             className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none"
                         >
-                            {[2024, 2025, 2026, 2027].map((y) => (
-                                <option key={y} value={y}>
-                                    {y}
-                                </option>
-                            ))}
+                            {Array.from(
+                                new Set([
+                                    ...Array.from({ length: 7 }, (_, i) => new Date().getFullYear() - 3 + i),
+                                    year,
+                                ])
+                            )
+                                .sort((a, b) => a - b)
+                                .map((y) => (
+                                    <option key={y} value={y}>
+                                        {y}
+                                    </option>
+                                ))}
                         </select>
                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
                             <svg width="10" height="6" viewBox="0 0 10 6" fill="none">

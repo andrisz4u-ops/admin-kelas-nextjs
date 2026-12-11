@@ -24,6 +24,24 @@ export function getWIBMonthString(date: Date = new Date()): string {
 }
 
 /**
+ * Returns today's year, month (0-indexed), and day in Asia/Jakarta (WIB).
+ */
+export function getWIBDateParts(date: Date = new Date()): { year: number; month: number; day: number } {
+    const [y, m, d] = getWIBDateString(date).split("-").map(Number)
+    return { year: y, month: m - 1, day: d }
+}
+
+/**
+ * Formats a pure UTC Date (e.g. from PostgreSQL @db.Date) into "YYYY-MM-DD" using UTC getters.
+ */
+export function formatUTCDateString(date: Date): string {
+    const y = date.getUTCFullYear()
+    const m = String(date.getUTCMonth() + 1).padStart(2, "0")
+    const d = String(date.getUTCDate()).padStart(2, "0")
+    return `${y}-${m}-${d}`
+}
+
+/**
  * Normalizes any date string (YYYY-MM-DD, ISO, etc.) or Date object into a pure UTC midnight Date.
  * This guarantees consistent querying and storage on PostgreSQL @db.Date fields,
  * avoiding timezone offset shifts (-7h into yesterday).
@@ -50,5 +68,5 @@ export function parseToUTCMidnight(dateInput?: string | Date | null): Date {
     }
 
     const d = new Date(dateInput)
-    return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0))
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0))
 }

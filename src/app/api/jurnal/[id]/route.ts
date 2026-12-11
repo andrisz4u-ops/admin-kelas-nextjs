@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
+import { checkAcademicWriteAccess } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -18,7 +19,6 @@ export async function PUT(
         }
 
         const userRole = session.user.role
-        const userKelas = session.user.kelas
 
         // Kepsek & Pengawas bersifat Read-Only untuk agenda jurnal
         if (userRole === "kepsek" || userRole === "pengawas") {
@@ -33,10 +33,10 @@ export async function PUT(
             return NextResponse.json({ error: "Jurnal tidak ditemukan" }, { status: 404 })
         }
 
-        if (userRole === "guru" && userKelas && existing.kelas !== userKelas) {
-            return NextResponse.json({
-                error: `Akses ditolak. Sebagai wali kelas ${userKelas}, Anda tidak berhak mengubah agenda kelas ${existing.kelas}.`
-            }, { status: 403 })
+        // Periksa kepemilikan kelas guru & mapel untuk guru_mapel
+        const access = checkAcademicWriteAccess(session.user, existing.kelas, existing.mapel)
+        if (!access.allowed) {
+            return NextResponse.json({ error: access.error }, { status: access.status })
         }
 
         const body = await request.json()
@@ -57,23 +57,31 @@ export async function PUT(
             paraf
         } = body
 
+        // Jika mapel diubah oleh guru_mapel, verifikasi mapel barunya juga diizinkan
+        if (mapel && mapel !== existing.mapel) {
+            const newMapelAccess = checkAcademicWriteAccess(session.user, existing.kelas, mapel)
+            if (!newMapelAccess.allowed) {
+                return NextResponse.json({ error: newMapelAccess.error }, { status: newMapelAccess.status })
+            }
+        }
+
         const jurnal = await prisma.jurnal.update({
             where: { id },
             data: {
-                tanggal: parseToUTCMidnight(tanggal),
-                jamKe,
-                mapel,
-                materi,
-                metode: metode || "-",
-                catatan,
-                siswaAbsen,
-                kategori: kategori || "KBM",
-                jmlSakit: jmlSakit !== undefined ? Number(jmlSakit) : 0,
-                jmlIzin: jmlIzin !== undefined ? Number(jmlIzin) : 0,
-                jmlAlpha: jmlAlpha !== undefined ? Number(jmlAlpha) : 0,
-                jmlHadir: jmlHadir !== undefined ? Number(jmlHadir) : null,
-                jmlTdkHadir: jmlTdkHadir !== undefined ? Number(jmlTdkHadir) : 0,
-                paraf: paraf || null,
+                tanggal: tanggal ? parseToUTCMidnight(tanggal) : existing.tanggal,
+                jamKe: jamKe ?? existing.jamKe,
+                mapel: mapel ?? existing.mapel,
+                materi: materi ?? existing.materi,
+                metode: metode || existing.metode || "-",
+                catatan: catatan !== undefined ? catatan : existing.catatan,
+                siswaAbsen: siswaAbsen !== undefined ? siswaAbsen : existing.siswaAbsen,
+                kategori: kategori || existing.kategori || "KBM",
+                jmlSakit: jmlSakit !== undefined ? Number(jmlSakit) : (existing.jmlSakit ?? 0),
+                jmlIzin: jmlIzin !== undefined ? Number(jmlIzin) : (existing.jmlIzin ?? 0),
+                jmlAlpha: jmlAlpha !== undefined ? Number(jmlAlpha) : (existing.jmlAlpha ?? 0),
+                jmlHadir: jmlHadir !== undefined ? Number(jmlHadir) : existing.jmlHadir,
+                jmlTdkHadir: jmlTdkHadir !== undefined ? Number(jmlTdkHadir) : (existing.jmlTdkHadir ?? 0),
+                paraf: paraf !== undefined ? (paraf || null) : existing.paraf,
             },
         })
 
@@ -96,7 +104,6 @@ export async function DELETE(
         }
 
         const userRole = session.user.role
-        const userKelas = session.user.kelas
 
         // Kepsek & Pengawas bersifat Read-Only untuk agenda jurnal
         if (userRole === "kepsek" || userRole === "pengawas") {
@@ -111,10 +118,9 @@ export async function DELETE(
             return NextResponse.json({ error: "Jurnal tidak ditemukan" }, { status: 404 })
         }
 
-        if (userRole === "guru" && userKelas && existing.kelas !== userKelas) {
-            return NextResponse.json({
-                error: `Akses ditolak. Sebagai wali kelas ${userKelas}, Anda tidak berhak menghapus agenda kelas ${existing.kelas}.`
-            }, { status: 403 })
+        const deleteAccess = checkAcademicWriteAccess(session.user, existing.kelas, existing.mapel)
+        if (!deleteAccess.allowed) {
+            return NextResponse.json({ error: deleteAccess.error }, { status: deleteAccess.status })
         }
 
         await prisma.jurnal.delete({ where: { id } })

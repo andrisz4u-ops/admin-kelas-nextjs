@@ -32,8 +32,12 @@ export default function AbsensiPage() {
     const [kelas, setKelas] = useState(userKelas || 1)
     const [tanggal, setTanggal] = useState(getWIBDateString())
 
-    // Cek query param ?kelas= dan lock kelas untuk guru biasa saja
+    // Lock kelas untuk wali kelas biasa; izinkan ?kelas= hanya untuk role multi-kelas
     useEffect(() => {
+        if (!canSelectKelas && userKelas) {
+            setKelas(userKelas)
+            return
+        }
         if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search)
             const qKelas = params.get("kelas")
@@ -41,9 +45,6 @@ export default function AbsensiPage() {
                 setKelas(Number(qKelas))
                 return
             }
-        }
-        if (!canSelectKelas && userKelas) {
-            setKelas(userKelas)
         }
     }, [canSelectKelas, userKelas])
 
@@ -54,13 +55,21 @@ export default function AbsensiPage() {
                 fetch(`/api/siswa?kelas=${kelas}`),
                 fetch(`/api/absensi?kelas=${kelas}&tanggal=${tanggal}`)
             ])
+            if (!siswaRes.ok || !absensiRes.ok) {
+                toast.error("Gagal memuat data absensi")
+                return
+            }
             const siswaData = await siswaRes.json()
             const absensiData = await absensiRes.json()
-            setSiswa(siswaData)
-            setAbsensi(absensiData.reduce((acc: AbsensiData, a: { siswaId: string; status: string }) => {
-                acc[a.siswaId] = a.status
-                return acc
-            }, {}))
+            setSiswa(Array.isArray(siswaData) ? siswaData : [])
+            setAbsensi(
+                Array.isArray(absensiData)
+                    ? absensiData.reduce((acc: AbsensiData, a: { siswaId: string; status: string }) => {
+                          acc[a.siswaId] = a.status
+                          return acc
+                      }, {})
+                    : {}
+            )
         } catch {
             toast.error("Gagal memuat data")
         } finally {

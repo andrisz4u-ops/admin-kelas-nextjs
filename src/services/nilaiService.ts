@@ -91,9 +91,11 @@ export const nilaiService = {
             const entryKelas = entry.kelas ? parseInt(String(entry.kelas)) : targetKelas
             const entrySemester = entry.semester ? parseInt(String(entry.semester)) : semesterFallback
             const entryTahunAjaran = entry.tahunAjaran || defaultTahunAjaran
-            const numericNilai = Math.max(0, Math.min(100, parseFloat(String(entry.nilai)) || 0))
+            const rawParsed = Number(entry.nilai)
+            const numericNilai = Math.max(0, Math.min(100, Number.isFinite(rawParsed) ? rawParsed : 0))
             const key = `${entry.siswaId}_${entryKelas}_${entryTahunAjaran}_${entry.mapel}_${entry.jenisNilai}_${entrySemester}`
             const oldVal = existingMap.get(key)
+            existingMap.set(key, numericNilai)
 
             if (userId) {
                 if (oldVal === undefined) {

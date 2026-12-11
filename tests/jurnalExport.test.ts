@@ -1,9 +1,52 @@
-import { describe, it, expect } from "vitest"
-import { POST } from "../src/app/api/jurnal/export/route"
+import { describe, it, expect, vi, beforeEach } from "vitest"
 import { NextRequest } from "next/server"
 import ExcelJS from "exceljs"
 
+const mockGetServerSession = vi.fn()
+
+vi.mock("next-auth", () => ({
+    getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
+}))
+
+import { POST } from "../src/app/api/jurnal/export/route"
+
 describe("Jurnal Export Multi-Sheet", () => {
+    beforeEach(() => {
+        mockGetServerSession.mockReset()
+        mockGetServerSession.mockResolvedValue({
+            user: {
+                id: "test-guru-5",
+                name: "Andris Hadiansyah, S.Pd",
+                role: "guru",
+                kelas: 5,
+            },
+        })
+    })
+
+    it("should reject unauthenticated requests with 401", async () => {
+        mockGetServerSession.mockResolvedValueOnce(null)
+        const req = new NextRequest("http://localhost:3000/api/jurnal/export", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ printItems: [{ id: "1", tanggal: "2026-10-01" }] }),
+        })
+        const res = await POST(req)
+        expect(res.status).toBe(401)
+    })
+
+    it("should reject cross-class export for homeroom guru with 403", async () => {
+        const req = new NextRequest("http://localhost:3000/api/jurnal/export", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                kelas: 1, // user is guru kelas 5
+                printItems: [{ id: "1", tanggal: "2026-10-01" }],
+            }),
+        })
+        const res = await POST(req)
+        expect(res.status).toBe(403)
+    })
+
     it("should export BULANAN with 1 sheet per active day and skip weekend (Sabtu & Minggu)", async () => {
         const payloadBulanan = {
             printMode: "BULANAN",
@@ -33,7 +76,7 @@ describe("Jurnal Export Multi-Sheet", () => {
 
         const arrayBuffer = await res.arrayBuffer()
         const wb = new ExcelJS.Workbook()
-        await wb.xlsx.load(Buffer.from(arrayBuffer) as any)
+        await wb.xlsx.load(Buffer.from(arrayBuffer) as unknown as ArrayBuffer)
 
         const sheetNames = wb.worksheets.map(w => w.name)
         expect(sheetNames).toContain("1 Okt 2026")
@@ -83,7 +126,7 @@ describe("Jurnal Export Multi-Sheet", () => {
 
         const arrayBuffer = await res.arrayBuffer()
         const wb = new ExcelJS.Workbook()
-        await wb.xlsx.load(Buffer.from(arrayBuffer) as any)
+        await wb.xlsx.load(Buffer.from(arrayBuffer) as unknown as ArrayBuffer)
 
         const sheetNames = wb.worksheets.map(w => w.name)
         // Senin s.d. Jumat (5 Okt s.d. 9 Okt)

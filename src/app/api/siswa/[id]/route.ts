@@ -23,6 +23,14 @@ export async function GET(
             return NextResponse.json({ error: "Siswa tidak ditemukan" }, { status: 404 })
         }
 
+        // Isolasi PII lintas kelas untuk wali kelas biasa (kecuali alumni)
+        if (session.user.role === "guru" && siswa.status !== "alumni" && siswa.kelas !== session.user.kelas) {
+            return NextResponse.json(
+                { error: "Akses ditolak: Anda hanya dapat melihat detail siswa di kelas Anda sendiri." },
+                { status: 403 }
+            )
+        }
+
         return NextResponse.json(siswa)
     } catch (error) {
         console.error("Error fetching siswa:", error)
@@ -52,16 +60,17 @@ export async function PUT(
         )
 
         return NextResponse.json(siswa)
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error("Error updating siswa:", error)
-        if (error.message === "Siswa tidak ditemukan") {
-            return NextResponse.json({ error: error.message }, { status: 404 })
+        const message = error instanceof Error ? error.message : ""
+        if (message === "Siswa tidak ditemukan") {
+            return NextResponse.json({ error: message }, { status: 404 })
         }
-        if (error.message.includes("Akses ditolak")) {
-            return NextResponse.json({ error: error.message }, { status: 403 })
+        if (message.includes("Akses ditolak")) {
+            return NextResponse.json({ error: message }, { status: 403 })
         }
-        if (error.message.includes("sudah digunakan")) {
-            return NextResponse.json({ error: error.message }, { status: 400 })
+        if (message.includes("sudah digunakan")) {
+            return NextResponse.json({ error: message }, { status: 400 })
         }
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

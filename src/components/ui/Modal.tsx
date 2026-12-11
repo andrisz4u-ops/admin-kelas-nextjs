@@ -43,11 +43,16 @@ export function Modal({
     }
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+        <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+        >
             {/* Backdrop */}
             <div
                 className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
                 onClick={onClose}
+                aria-hidden="true"
             />
 
             {/* Modal Dialog Content */}
@@ -62,7 +67,9 @@ export function Modal({
                         </div>
                         {showCloseButton && (
                             <button
+                                type="button"
                                 onClick={onClose}
+                                aria-label="Tutup dialog"
                                 className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-colors"
                             >
                                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

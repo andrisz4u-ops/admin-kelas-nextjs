@@ -90,7 +90,7 @@ export async function POST(request: NextRequest) {
 
         // Batch execution with prisma.$transaction
         await prisma.$transaction(
-            attendance.map((att: any) => {
+            attendance.map((att: { userId: string; waktuDatang?: string | null; ttdDatang?: string | null; waktuPulang?: string | null; ttdPulang?: string | null }) => {
                 const { userId, waktuDatang, ttdDatang, waktuPulang, ttdPulang } = att
                 return prisma.absensiGuru.upsert({
                     where: {

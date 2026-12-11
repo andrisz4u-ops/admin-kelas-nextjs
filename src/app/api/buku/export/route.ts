@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
+import { sanitizeExcelCell } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
 
@@ -38,7 +39,6 @@ export async function GET() {
 
         // Style header row
         const headerRow = worksheet.getRow(1)
-        headerRow.font = { bold: true }
         headerRow.fill = {
             type: "pattern",
             pattern: "solid",
@@ -47,19 +47,19 @@ export async function GET() {
         headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } }
         headerRow.alignment = { horizontal: "center", vertical: "middle" }
 
-        // Add data rows
+        // Add data rows (with Excel formula injection sanitization)
         bukuList.forEach((buku, index) => {
             worksheet.addRow({
                 no: index + 1,
-                judul: buku.judul,
-                penulis: buku.penulis,
-                penerbit: buku.penerbit || "",
+                judul: sanitizeExcelCell(buku.judul),
+                penulis: sanitizeExcelCell(buku.penulis),
+                penerbit: sanitizeExcelCell(buku.penerbit),
                 tahunTerbit: buku.tahunTerbit || "",
-                isbn: buku.isbn || "",
-                kategori: buku.kategori,
+                isbn: sanitizeExcelCell(buku.isbn),
+                kategori: sanitizeExcelCell(buku.kategori),
                 kelas: buku.kelas ? `Kelas ${buku.kelas}` : "",
                 jumlahCopy: buku.jumlahCopy,
-                lokasi: buku.lokasi || "",
+                lokasi: sanitizeExcelCell(buku.lokasi),
             })
         })
 

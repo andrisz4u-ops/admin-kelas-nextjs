@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 @import "tailwindcss";
 
 :root {
@@ -102,13 +101,15 @@ body {
     print-color-adjust: exact !important;
   }
 
-  /* When printing jurnal, isolate only #print-section */
+  /* When printing jurnal, isolate only #print-section and [id^="print-section-"] */
   body.printing-jurnal * {
     visibility: hidden !important;
   }
 
   body.printing-jurnal #print-section,
-  body.printing-jurnal #print-section * {
+  body.printing-jurnal #print-section *,
+  body.printing-jurnal [id^="print-section-"],
+  body.printing-jurnal [id^="print-section-"] * {
     visibility: visible !important;
   }
 
@@ -117,6 +118,9 @@ body {
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    display: block !important;
     margin: 0 !important;
     padding: 0 !important;
     background: white !important;

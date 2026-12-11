@@ -1,10 +1,24 @@
 import { NextRequest, NextResponse } from "next/server"
+import { getServerSession } from "next-auth"
+import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { detectImageMimeFromBuffer, MAX_IMAGE_BYTES } from "@/lib/security"
 
-export const dynamic = 'force-dynamic'
+export const dynamic = "force-dynamic"
+
+const SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "private, max-age=3600",
+}
 
 export async function GET(request: NextRequest) {
     try {
+        const session = await getServerSession(authOptions)
+        if (!session) {
+            return new NextResponse("Unauthorized", { status: 401 })
+        }
+
         const { searchParams } = new URL(request.url)
         const userId = searchParams.get("userId")
 
@@ -14,46 +28,47 @@ export async function GET(request: NextRequest) {
 
         const user = await prisma.user.findUnique({
             where: { id: userId },
-            select: { fotoProfilUrl: true }
+            select: { fotoProfilUrl: true },
         })
 
+        const fallbackUrl = new URL("/logo-sekolah.png", request.url)
+
         if (!user || !user.fotoProfilUrl) {
-            // Return 404 or default fallback avatar
-            return NextResponse.redirect(new URL("/logo-sekolah.png", request.url))
+            return NextResponse.redirect(fallbackUrl)
         }
 
-        // If it's a Base64 data URL, parse and return binary image
-        if (user.fotoProfilUrl.startsWith("data:")) {
-            const matches = user.fotoProfilUrl.match(/^data:([A-Za-z0-9-+\/]+);base64,(.+)$/)
+        const rawUrl = user.fotoProfilUrl.trim()
+
+        // Serve only validated raster base64 images (never HTML or SVG)
+        if (rawUrl.startsWith("data:")) {
+            const matches = rawUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i)
             if (matches) {
-                const contentType = matches[1]
-                const buffer = Buffer.from(matches[2], "base64")
-                return new NextResponse(buffer, {
-                    status: 200,
-                    headers: {
-                        "Content-Type": contentType,
-                        "Cache-Control": "public, max-age=86400, stale-while-revalidate=43200",
+                const buffer = Buffer.from(matches[2].replace(/\s+/g, ""), "base64")
+                if (buffer.length > 0 && buffer.length <= MAX_IMAGE_BYTES) {
+                    const detectedMime = detectImageMimeFromBuffer(buffer)
+                    if (detectedMime) {
+                        return new NextResponse(new Uint8Array(buffer), {
+                            status: 200,
+                            headers: {
+                                "Content-Type": detectedMime,
+                                ...SECURITY_HEADERS,
+                            },
+                        })
                     }
-                })
+                }
             }
+            return NextResponse.redirect(fallbackUrl)
         }
 
-        // If it's a local relative path (starts with /)
-        if (user.fotoProfilUrl.startsWith("/") && !user.fotoProfilUrl.startsWith("//")) {
-            return NextResponse.redirect(new URL(user.fotoProfilUrl, request.url))
+        // Only allow safe static local image paths (never /api/* or external open redirects)
+        if (
+            rawUrl === "/logo-sekolah.png" ||
+            (/^\/uploads\/[A-Za-z0-9._-]+\.(jpg|jpeg|png|webp|gif)$/i.test(rawUrl) && !rawUrl.includes(".."))
+        ) {
+            return NextResponse.redirect(new URL(rawUrl, request.url))
         }
 
-        // If external URL, validate protocol
-        try {
-            const parsedUrl = new URL(user.fotoProfilUrl)
-            if (parsedUrl.protocol === "https:" || parsedUrl.protocol === "http:") {
-                return NextResponse.redirect(parsedUrl.toString())
-            }
-        } catch {
-            // Invalid URL format
-        }
-
-        return NextResponse.redirect(new URL("/logo-sekolah.png", request.url))
+        return NextResponse.redirect(fallbackUrl)
     } catch (error) {
         console.error("Error serving avatar:", error)
         return new NextResponse("Internal server error", { status: 500 })

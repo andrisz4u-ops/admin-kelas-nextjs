@@ -22,13 +22,6 @@ interface Teacher {
     kelas: number | null
 }
 
-const getRoleBadge = (role: string, kelas: number | null) => {
-    if (role === "admin") return "Administrator"
-    if (role === "guru_mapel") return "Guru Mapel"
-    if (kelas) return `Wali Kelas ${kelas}`
-    return "Wali Kelas"
-}
-
 function getRoleLabel(teacher: Teacher) {
     if (teacher.name.toLowerCase().includes("holid")) return "Penjaga Sekolah"
     if (teacher.role === "admin") return "Operator"
@@ -381,6 +374,7 @@ export default function AbsensiGuruPage() {
 function SignatureModal({ onClose, onSave, title }: { onClose: () => void; onSave: (signature: string) => void; title: string }) {
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const [isDrawing, setIsDrawing] = useState(false)
+    const [hasDrawn, setHasDrawn] = useState(false)
 
     useEffect(() => {
         const canvas = canvasRef.current
@@ -392,17 +386,29 @@ function SignatureModal({ onClose, onSave, title }: { onClose: () => void; onSav
         ctx.strokeStyle = "black"
         ctx.lineWidth = 2
         ctx.lineCap = "round"
+        ctx.lineJoin = "round"
     }, [])
+
+    const getCanvasCoords = (e: React.MouseEvent | React.TouchEvent, canvas: HTMLCanvasElement) => {
+        const rect = canvas.getBoundingClientRect()
+        const scaleX = rect.width > 0 ? canvas.width / rect.width : 1
+        const scaleY = rect.height > 0 ? canvas.height / rect.height : 1
+        const clientX = "touches" in e ? e.touches[0].clientX : e.clientX
+        const clientY = "touches" in e ? e.touches[0].clientY : e.clientY
+        return {
+            x: (clientX - rect.left) * scaleX,
+            y: (clientY - rect.top) * scaleY,
+        }
+    }
 
     const startDrawing = (e: React.MouseEvent | React.TouchEvent) => {
         setIsDrawing(true)
+        setHasDrawn(true)
         const canvas = canvasRef.current
         if (!canvas) return
         const ctx = canvas.getContext("2d")
         if (!ctx) return
-        const rect = canvas.getBoundingClientRect()
-        const x = "touches" in e ? e.touches[0].clientX - rect.left : e.clientX - rect.left
-        const y = "touches" in e ? e.touches[0].clientY - rect.top : e.clientY - rect.top
+        const { x, y } = getCanvasCoords(e, canvas)
         ctx.beginPath()
         ctx.moveTo(x, y)
     }
@@ -413,9 +419,7 @@ function SignatureModal({ onClose, onSave, title }: { onClose: () => void; onSav
         if (!canvas) return
         const ctx = canvas.getContext("2d")
         if (!ctx) return
-        const rect = canvas.getBoundingClientRect()
-        const x = "touches" in e ? e.touches[0].clientX - rect.left : e.clientX - rect.left
-        const y = "touches" in e ? e.touches[0].clientY - rect.top : e.clientY - rect.top
+        const { x, y } = getCanvasCoords(e, canvas)
         ctx.lineTo(x, y)
         ctx.stroke()
     }
@@ -431,9 +435,14 @@ function SignatureModal({ onClose, onSave, title }: { onClose: () => void; onSav
         if (!ctx) return
         ctx.fillStyle = "white"
         ctx.fillRect(0, 0, canvas.width, canvas.height)
+        setHasDrawn(false)
     }
 
     const saveSignature = () => {
+        if (!hasDrawn) {
+            toast.error("Silakan gambar tanda tangan terlebih dahulu")
+            return
+        }
         const canvas = canvasRef.current
         if (!canvas) return
         const dataUrl = canvas.toDataURL("image/png")

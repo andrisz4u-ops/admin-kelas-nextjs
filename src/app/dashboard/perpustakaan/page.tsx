@@ -2,6 +2,8 @@
 
 import { useSession } from "next-auth/react"
 import { useEffect, useState } from "react"
+import toast from "react-hot-toast"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 
 interface Buku {
     id: string
@@ -150,25 +152,32 @@ export default function PerpustakaanPage() {
         }
 
         try {
-            if (editingBuku) {
-                await fetch(`/api/buku/${editingBuku.id}`, {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload)
-                })
-            } else {
-                await fetch("/api/buku", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload)
-                })
+            const res = editingBuku
+                ? await fetch(`/api/buku/${editingBuku.id}`, {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(payload)
+                  })
+                : await fetch("/api/buku", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(payload)
+                  })
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan buku")
+                return
             }
+
+            toast.success(editingBuku ? "Data buku berhasil diperbarui" : "Buku berhasil ditambahkan")
             setShowModal(false)
             setEditingBuku(null)
             resetForm()
             fetchBuku()
         } catch (error) {
             console.error("Error saving buku:", error)
+            toast.error("Terjadi kesalahan saat menyimpan buku")
         } finally {
             setSaving(false)
         }
@@ -190,13 +199,28 @@ export default function PerpustakaanPage() {
         setShowModal(true)
     }
 
-    const handleDelete = async (id: string) => {
-        if (!confirm("Yakin ingin menghapus buku ini?")) return
+    const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+
+    const handleDelete = (id: string) => {
+        setPendingDeleteId(id)
+    }
+
+    const executeDelete = async () => {
+        if (!pendingDeleteId) return
+        const id = pendingDeleteId
+        setPendingDeleteId(null)
         try {
-            await fetch(`/api/buku/${id}`, { method: "DELETE" })
-            fetchBuku()
+            const res = await fetch(`/api/buku/${id}`, { method: "DELETE" })
+            if (res.ok) {
+                toast.success("Buku berhasil dihapus")
+                fetchBuku()
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menghapus buku")
+            }
         } catch (error) {
             console.error("Error deleting buku:", error)
+            toast.error("Gagal menghapus buku")
         }
     }
 
@@ -227,10 +251,13 @@ export default function PerpustakaanPage() {
                 a.click()
                 window.URL.revokeObjectURL(url)
                 document.body.removeChild(a)
+                toast.success("Daftar buku berhasil diexport")
+            } else {
+                toast.error("Gagal export data")
             }
         } catch (error) {
             console.error("Error exporting:", error)
-            alert("Gagal export data")
+            toast.error("Gagal export data")
         }
     }
 
@@ -248,14 +275,14 @@ export default function PerpustakaanPage() {
             })
             const data = await res.json()
             if (res.ok) {
-                alert(data.message || `Berhasil import ${data.imported} buku`)
+                toast.success(data.message || `Berhasil import ${data.imported} buku`)
                 fetchBuku()
             } else {
-                alert(data.error || "Gagal import data")
+                toast.error(data.error || "Gagal import data")
             }
         } catch (error) {
             console.error("Error importing:", error)
-            alert("Gagal import data")
+            toast.error("Gagal import data")
         }
         // Reset file input
         e.target.value = ""
@@ -275,11 +302,6 @@ export default function PerpustakaanPage() {
     const startIndex = (currentPage - 1) * itemsPerPage
     const endIndex = startIndex + itemsPerPage
     const paginatedBuku = filteredBuku.slice(startIndex, endIndex)
-
-    // Reset to page 1 when filters change
-    const handleFilterChange = () => {
-        setCurrentPage(1)
-    }
 
     if (loading) {
         return (
@@ -403,8 +425,8 @@ export default function PerpustakaanPage() {
                         <tbody className="divide-y divide-gray-100">
                             {filteredBuku.length === 0 ? (
                                 <tr>
-                                    <td colSpan={isAdmin ? 6 : 5} className="px-4 py-8 text-center text-gray-500">
-                                        {searchQuery || filterKategori ? "Tidak ada buku yang cocok dengan pencarian" : "Belum ada data buku"}
+                                    <td colSpan={isAdmin ? 7 : 6} className="px-4 py-8 text-center text-gray-500">
+                                        {searchQuery || filterKategori || filterKelas ? "Tidak ada buku yang cocok dengan pencarian" : "Belum ada data buku"}
                                     </td>
                                 </tr>
                             ) : paginatedBuku.map(buku => (
@@ -691,6 +713,15 @@ export default function PerpustakaanPage() {
                     </div>
                 </div>
             )}
+            <ConfirmDialog
+                open={pendingDeleteId !== null}
+                title="Hapus Buku Perpustakaan"
+                message="Yakin ingin menghapus buku ini dari katalog perpustakaan?"
+                confirmLabel="Hapus Buku"
+                variant="danger"
+                onConfirm={executeDelete}
+                onCancel={() => setPendingDeleteId(null)}
+            />
         </div>
     )
 }

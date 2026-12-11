@@ -3,7 +3,10 @@
 import { useState, useEffect, useCallback } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import { getAcademicYearOptions, getDefaultAcademicYear } from "@/lib/academicYear"
+import { getAcademicYearOptions, getDefaultAcademicYear, hitungTahunAjaranBaru } from "@/lib/academicYear"
+import { KalenderEventModal, KalenderConfigModal, KalenderCopyModal } from "@/components/kalender/KalenderModals"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface KalenderEvent {
     id: string
@@ -35,6 +38,7 @@ const dayNames = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
 
 export default function KalenderAkademikPage() {
     const { data: session } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
 
     const today = new Date()
@@ -77,7 +81,7 @@ export default function KalenderAkademikPage() {
     })
 
     // Copy form state
-    const [copyTargetYear, setCopyTargetYear] = useState("2027/2028")
+    const [copyTargetYear, setCopyTargetYear] = useState(() => hitungTahunAjaranBaru(getDefaultAcademicYear()))
 
     // Fetch calendar data
     const fetchCalendar = useCallback(async (year: string) => {
@@ -116,12 +120,13 @@ export default function KalenderAkademikPage() {
         fetch("/api/settings/school")
             .then(res => res.ok ? res.json() : null)
             .then(data => {
-                const activeYear = data?.tahunAjaran || "2026/2027"
+                const activeYear = data?.tahunAjaran || getDefaultAcademicYear()
                 setTahunAjaran(activeYear)
+                setCopyTargetYear(hitungTahunAjaranBaru(activeYear))
                 fetchCalendar(activeYear)
             })
             .catch(() => {
-                fetchCalendar(tahunAjaran)
+                fetchCalendar(getDefaultAcademicYear())
             })
     }, [fetchCalendar])
 
@@ -249,9 +254,17 @@ export default function KalenderAkademikPage() {
         }
     }
 
+    const [pendingDeleteEventId, setPendingDeleteEventId] = useState<string | null>(null)
+
     // Delete Event
-    const handleDeleteEvent = async (id: string) => {
-        if (!confirm("Apakah Anda yakin ingin menghapus agenda ini?")) return
+    const handleDeleteEvent = (id: string) => {
+        setPendingDeleteEventId(id)
+    }
+
+    const executeDeleteEvent = async () => {
+        if (!pendingDeleteEventId) return
+        const id = pendingDeleteEventId
+        setPendingDeleteEventId(null)
 
         try {
             const res = await fetch(`/api/kalender/event/${id}`, { method: "DELETE" })
@@ -356,7 +369,7 @@ export default function KalenderAkademikPage() {
                 <div
                     key={day}
                     onClick={() => setSelectedDate(dateStr)}
-                    className={`h-14 sm:h-20 p-1.5 border border-[var(--border)] cursor-pointer transition-all hover:bg-[var(--accents-1)] relative flex flex-col justify-between ${
+                    className={`group h-14 sm:h-20 p-1.5 border border-[var(--border)] cursor-pointer transition-all hover:bg-[var(--accents-1)] relative flex flex-col justify-between ${
                         todayCheck ? "ring-2 ring-blue-500 bg-blue-50/50" : ""
                     } ${holiday || weekend ? "bg-red-50/60" : "bg-white"} ${
                         selectedDate === dateStr ? "ring-2 ring-black" : ""
@@ -376,7 +389,8 @@ export default function KalenderAkademikPage() {
                                     handleOpenAddEvent(dateStr)
                                 }}
                                 title="Tambah agenda pada tanggal ini"
-                                className="opacity-0 hover:opacity-100 sm:group-hover:opacity-100 text-xs text-blue-600 hover:text-blue-800 p-0.5 rounded"
+                                aria-label={`Tambah agenda pada tanggal ${dateStr}`}
+                                className="opacity-70 sm:opacity-0 sm:hover:opacity-100 sm:group-hover:opacity-100 focus:opacity-100 text-xs text-blue-600 hover:text-blue-800 p-1 rounded"
                             >
                                 +
                             </button>
@@ -431,7 +445,7 @@ export default function KalenderAkademikPage() {
                         Kalender Akademik 📅
                     </h1>
                     <p className="text-sm text-[var(--accents-5)] mt-1">
-                        Sistem Kalender Pendidikan Dinamis SDN 2 Nangerang
+                        Sistem Kalender Pendidikan Dinamis {schoolSettings.namaSekolah}
                     </p>
                 </div>
 
@@ -712,292 +726,49 @@ export default function KalenderAkademikPage() {
 
             {/* Modal: Tambah / Edit Event */}
             {showEventModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                    <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
-                        <div className="flex items-center justify-between border-b pb-3">
-                            <h3 className="text-lg font-bold text-gray-900">
-                                {editingEvent ? "Edit Agenda Kalender" : "Tambah Agenda Kalender"}
-                            </h3>
-                            <button
-                                onClick={() => setShowEventModal(false)}
-                                className="text-gray-400 hover:text-gray-600 text-lg font-bold"
-                            >
-                                ✕
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleSaveEvent} className="space-y-3.5">
-                            <div>
-                                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                    Judul Agenda *
-                                </label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={eventForm.judul}
-                                    onChange={(e) => setEventForm({ ...eventForm, judul: e.target.value })}
-                                    placeholder="Contoh: Penilaian Tengah Semester / Upacara"
-                                    className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                />
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                        Kategori
-                                    </label>
-                                    <select
-                                        value={eventForm.tipe}
-                                        onChange={(e) => setEventForm({
-                                            ...eventForm,
-                                            tipe: e.target.value,
-                                            isLibur: e.target.value === "holiday" ? true : eventForm.isLibur
-                                        })}
-                                        className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                    >
-                                        <option value="event">Kegiatan Sekolah</option>
-                                        <option value="holiday">Hari Libur</option>
-                                        <option value="exam">Ujian / Penilaian</option>
-                                        <option value="semester">Awal / Rapor Semester</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                        Semester
-                                    </label>
-                                    <select
-                                        value={eventForm.semester}
-                                        onChange={(e) => setEventForm({ ...eventForm, semester: Number(e.target.value) })}
-                                        className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                    >
-                                        <option value={1}>Semester 1 (Ganjil)</option>
-                                        <option value={2}>Semester 2 (Genap)</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                        Tanggal Mulai *
-                                    </label>
-                                    <input
-                                        type="date"
-                                        required
-                                        value={eventForm.tanggalMulai}
-                                        onChange={(e) => setEventForm({ ...eventForm, tanggalMulai: e.target.value })}
-                                        className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                        Tanggal Selesai (Opsional)
-                                    </label>
-                                    <input
-                                        type="date"
-                                        value={eventForm.tanggalSelesai}
-                                        onChange={(e) => setEventForm({ ...eventForm, tanggalSelesai: e.target.value })}
-                                        className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 pt-1">
-                                <input
-                                    type="checkbox"
-                                    id="isLiburCheckbox"
-                                    checked={eventForm.isLibur}
-                                    onChange={(e) => setEventForm({ ...eventForm, isLibur: e.target.checked })}
-                                    className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
-                                />
-                                <label htmlFor="isLiburCheckbox" className="text-xs font-semibold text-gray-800 cursor-pointer">
-                                    Libur KBM (Siswa tidak belajar efektif)
-                                </label>
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                    Keterangan / Catatan
-                                </label>
-                                <textarea
-                                    rows={2}
-                                    value={eventForm.deskripsi}
-                                    onChange={(e) => setEventForm({ ...eventForm, deskripsi: e.target.value })}
-                                    placeholder="Catatan tambahan agenda..."
-                                    className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                />
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-3 border-t">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowEventModal(false)}
-                                    className="px-4 py-2 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={saving}
-                                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
-                                >
-                                    {saving ? "Menyimpan..." : editingEvent ? "Simpan Perubahan" : "Tambah Agenda"}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                <KalenderEventModal
+                    isEditing={!!editingEvent}
+                    eventForm={eventForm}
+                    setEventForm={setEventForm}
+                    saving={saving}
+                    onSubmit={handleSaveEvent}
+                    onClose={() => setShowEventModal(false)}
+                />
             )}
 
             {/* Modal: Rentang Semester */}
             {showConfigModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                    <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
-                        <div className="flex items-center justify-between border-b pb-3">
-                            <div>
-                                <h3 className="text-lg font-bold text-gray-900">
-                                    Rentang Tanggal Semester
-                                </h3>
-                                <p className="text-xs text-gray-500">Tahun Ajaran: {tahunAjaran}</p>
-                            </div>
-                            <button
-                                onClick={() => setShowConfigModal(false)}
-                                className="text-gray-400 hover:text-gray-600 text-lg font-bold"
-                            >
-                                ✕
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleSaveConfig} className="space-y-4">
-                            <div className="p-3 bg-blue-50 border border-blue-100 rounded-lg space-y-2">
-                                <p className="text-xs font-bold text-blue-900">Semester 1 (Ganjil)</p>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <div>
-                                        <label className="text-[11px] font-semibold text-gray-600">Tanggal Mulai</label>
-                                        <input
-                                            type="date"
-                                            required
-                                            value={configForm.semester1Mulai}
-                                            onChange={(e) => setConfigForm({ ...configForm, semester1Mulai: e.target.value })}
-                                            className="w-full text-xs px-2.5 py-1.5 border rounded outline-none text-black"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="text-[11px] font-semibold text-gray-600">Tanggal Selesai</label>
-                                        <input
-                                            type="date"
-                                            required
-                                            value={configForm.semester1Selesai}
-                                            onChange={(e) => setConfigForm({ ...configForm, semester1Selesai: e.target.value })}
-                                            className="w-full text-xs px-2.5 py-1.5 border rounded outline-none text-black"
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-lg space-y-2">
-                                <p className="text-xs font-bold text-emerald-900">Semester 2 (Genap)</p>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <div>
-                                        <label className="text-[11px] font-semibold text-gray-600">Tanggal Mulai</label>
-                                        <input
-                                            type="date"
-                                            required
-                                            value={configForm.semester2Mulai}
-                                            onChange={(e) => setConfigForm({ ...configForm, semester2Mulai: e.target.value })}
-                                            className="w-full text-xs px-2.5 py-1.5 border rounded outline-none text-black"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="text-[11px] font-semibold text-gray-600">Tanggal Selesai</label>
-                                        <input
-                                            type="date"
-                                            required
-                                            value={configForm.semester2Selesai}
-                                            onChange={(e) => setConfigForm({ ...configForm, semester2Selesai: e.target.value })}
-                                            className="w-full text-xs px-2.5 py-1.5 border rounded outline-none text-black"
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2 border-t">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowConfigModal(false)}
-                                    className="px-4 py-2 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={saving}
-                                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
-                                >
-                                    {saving ? "Menyimpan..." : "Simpan Rentang"}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                <KalenderConfigModal
+                    tahunAjaran={tahunAjaran}
+                    configForm={configForm}
+                    setConfigForm={setConfigForm}
+                    saving={saving}
+                    onSubmit={handleSaveConfig}
+                    onClose={() => setShowConfigModal(false)}
+                />
             )}
 
             {/* Modal: Salin ke Tahun Baru */}
             {showCopyModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                    <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
-                        <div className="flex items-center justify-between border-b pb-3">
-                            <h3 className="text-lg font-bold text-gray-900">
-                                Salin Kalender ke Tahun Baru
-                            </h3>
-                            <button
-                                onClick={() => setShowCopyModal(false)}
-                                className="text-gray-400 hover:text-gray-600 text-lg font-bold"
-                            >
-                                ✕
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleCopyCalendar} className="space-y-4">
-                            <p className="text-xs text-gray-600 leading-relaxed">
-                                Fitur ini akan menduplikasi seluruh agenda, libur, dan rentang semester dari{" "}
-                                <span className="font-bold text-black">{tahunAjaran}</span> ke tahun ajaran baru dengan tanggal otomatis dimajukan 1 tahun. Anda tetap dapat mengedit tanggal agenda setelahnya.
-                            </p>
-
-                            <div>
-                                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                                    Tahun Ajaran Tujuan *
-                                </label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={copyTargetYear}
-                                    onChange={(e) => setCopyTargetYear(e.target.value)}
-                                    placeholder="Contoh: 2027/2028"
-                                    className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-black"
-                                />
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2 border-t">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowCopyModal(false)}
-                                    className="px-4 py-2 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={saving}
-                                    className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
-                                >
-                                    {saving ? "Menyalin..." : "Salin Semua Agenda"}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                <KalenderCopyModal
+                    tahunAjaran={tahunAjaran}
+                    copyTargetYear={copyTargetYear}
+                    setCopyTargetYear={setCopyTargetYear}
+                    saving={saving}
+                    onSubmit={handleCopyCalendar}
+                    onClose={() => setShowCopyModal(false)}
+                />
             )}
+
+            <ConfirmDialog
+                open={pendingDeleteEventId !== null}
+                title="Hapus Agenda Kalender"
+                message="Apakah Anda yakin ingin menghapus agenda ini dari kalender akademik?"
+                confirmLabel="Hapus Agenda"
+                variant="danger"
+                onConfirm={executeDeleteEvent}
+                onCancel={() => setPendingDeleteEventId(null)}
+            />
         </div>
     )
 }

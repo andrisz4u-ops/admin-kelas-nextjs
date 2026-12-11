@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
+import { prisma } from "@/lib/prisma"
 import { absensiService } from "@/services/absensiService"
+import { checkHomeroomWriteAccess } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
+
+const VALID_ATTENDANCE_STATUSES = new Set(["H", "S", "I", "A"])
 
 // GET absensi for a class and date
 export async function GET(request: NextRequest) {
@@ -14,8 +18,12 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5")
+        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
         const tanggal = searchParams.get("tanggal")
+
+        if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
+            return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
 
         if (!tanggal) {
             return NextResponse.json({ error: "Tanggal required" }, { status: 400 })
@@ -37,36 +45,69 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
-        const userRole = session.user.role
         const userKelas = session.user.kelas
-
-        // Kepsek & Pengawas bersifat Read-Only untuk absensi harian
-        if (userRole === "kepsek" || userRole === "pengawas") {
-            return NextResponse.json({ error: "Role Anda hanya memiliki izin baca (view-only)." }, { status: 403 })
-        }
 
         const body = await request.json()
         const entries = body.entries
-        const kelasParam = body.kelas ? parseInt(body.kelas) : null
+        const kelasParam = body.kelas ? parseInt(String(body.kelas), 10) : null
         const bodyTahunAjaran = body.tahunAjaran
-        const bodySemester = body.semester ? parseInt(body.semester) : undefined
+        const bodySemester = body.semester ? parseInt(String(body.semester), 10) : undefined
 
         if (!Array.isArray(entries) || entries.length === 0) {
             return NextResponse.json({ error: "Entries harus berupa array yang tidak kosong" }, { status: 400 })
         }
+        if (entries.length > 200) {
+            return NextResponse.json({ error: "Maksimal 200 entri absensi per permintaan" }, { status: 400 })
+        }
 
-        const targetKelas = kelasParam || userKelas
+        const targetKelas = kelasParam ?? userKelas ?? 0
+        const access = checkHomeroomWriteAccess(session.user, targetKelas)
+        if (!access.allowed) {
+            return NextResponse.json({ error: access.error }, { status: access.status })
+        }
 
-        // Guru wali kelas hanya boleh mengubah absensi kelasnya sendiri
-        if (userRole === "guru" && userKelas && targetKelas && targetKelas !== userKelas) {
-            return NextResponse.json({
-                error: `Akses ditolak. Sebagai wali kelas ${userKelas}, Anda tidak berhak mengubah absensi kelas ${targetKelas}.`
-            }, { status: 403 })
+        // Validate status enum & collect siswaIds
+        const siswaIds = new Set<string>()
+        for (const entry of entries) {
+            if (!entry?.siswaId || typeof entry.siswaId !== "string") {
+                return NextResponse.json({ error: "Setiap entri wajib memiliki siswaId yang valid" }, { status: 400 })
+            }
+            if (!VALID_ATTENDANCE_STATUSES.has(String(entry.status))) {
+                return NextResponse.json(
+                    { error: `Status kehadiran tidak valid: '${entry.status}'. Harus H, S, I, atau A.` },
+                    { status: 400 }
+                )
+            }
+            siswaIds.add(entry.siswaId)
+        }
+
+        // Verify every siswaId actually belongs to targetKelas (either current active class or historical RiwayatKelas)
+        const idArray = Array.from(siswaIds)
+        const [matchingSiswa, matchingRiwayat] = await Promise.all([
+            prisma.siswa.findMany({
+                where: { id: { in: idArray }, kelas: targetKelas },
+                select: { id: true },
+            }),
+            prisma.riwayatKelas.findMany({
+                where: { siswaId: { in: idArray }, kelas: targetKelas },
+                select: { siswaId: true },
+            }),
+        ])
+        const allowedSiswaIds = new Set<string>([
+            ...matchingSiswa.map((s) => s.id),
+            ...matchingRiwayat.map((r) => r.siswaId),
+        ])
+        const invalidIds = idArray.filter((id) => !allowedSiswaIds.has(id))
+        if (invalidIds.length > 0) {
+            return NextResponse.json(
+                { error: `Akses ditolak: ditemukan ${invalidIds.length} siswa yang bukan anggota kelas ${targetKelas}.` },
+                { status: 403 }
+            )
         }
 
         const result = await absensiService.saveBatchAbsensi({
             entries,
-            targetKelas: targetKelas || 1,
+            targetKelas,
             bodyTahunAjaran,
             bodySemester,
         })

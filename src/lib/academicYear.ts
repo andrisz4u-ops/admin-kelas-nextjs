@@ -1,18 +1,19 @@
+import { getWIBDateParts } from "@/lib/dateUtils"
+
 /**
  * Academic Year Utilities
- * Centralizes all dynamic year calculations so no school year is hardcoded.
+ * Centralizes all dynamic year calculations using Asia/Jakarta (WIB) timezone.
  */
 
-export function getDefaultAcademicYear(): string {
-    const now = new Date()
-    const year = now.getFullYear()
+export function getDefaultAcademicYear(date: Date = new Date()): string {
+    const { year, month } = getWIBDateParts(date)
     // Tahun ajaran di Indonesia dimulai bulan Juli (index 6)
-    const startYear = now.getMonth() < 6 ? year - 1 : year
+    const startYear = month < 6 ? year - 1 : year
     return `${startYear}/${startYear + 1}`
 }
 
 export function getAcademicYearOptions(activeYear?: string): string[] {
-    const currentYear = new Date().getFullYear()
+    const { year: currentYear } = getWIBDateParts()
     const set = new Set<string>()
 
     // Rentang tahun dinamis: 3 tahun ke belakang sampai 4 tahun ke depan
@@ -37,6 +38,7 @@ export function hitungTahunAjaranBaru(tahunSekarang: string): string {
             return `${awal + 1}/${akhir + 1}`
         }
     }
-    const tahunDepan = new Date().getFullYear() + 1
+    const { year } = getWIBDateParts()
+    const tahunDepan = year + 1
     return `${tahunDepan}/${tahunDepan + 1}`
 }

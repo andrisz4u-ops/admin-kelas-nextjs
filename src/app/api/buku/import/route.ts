@@ -3,6 +3,12 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
+import { extractExcelCellText, parseIndonesianNumber } from "@/lib/security"
+
+export const dynamic = "force-dynamic"
+
+const MAX_EXCEL_BYTES = 5 * 1024 * 1024 // 5MB
+const MAX_IMPORT_ROWS = 2000
 
 // POST - Import buku from Excel
 export async function POST(request: Request) {
@@ -17,10 +23,18 @@ export async function POST(request: Request) {
         }
 
         const formData = await request.formData()
-        const file = formData.get("file") as File
+        const file = formData.get("file")
 
-        if (!file) {
+        if (!file || !(file instanceof File)) {
             return NextResponse.json({ error: "No file provided" }, { status: 400 })
+        }
+
+        if (file.size === 0 || file.size > MAX_EXCEL_BYTES) {
+            return NextResponse.json({ error: "Ukuran file Excel maksimal 5MB." }, { status: 400 })
+        }
+
+        if (file.name && !file.name.toLowerCase().endsWith(".xlsx")) {
+            return NextResponse.json({ error: "Format file harus .xlsx" }, { status: 400 })
         }
 
         // Read file buffer
@@ -37,6 +51,13 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: "No worksheet found" }, { status: 400 })
         }
 
+        if (worksheet.rowCount > MAX_IMPORT_ROWS + 1) {
+            return NextResponse.json(
+                { error: `Maksimal ${MAX_IMPORT_ROWS} baris data per file Excel.` },
+                { status: 400 }
+            )
+        }
+
         const bukuToImport: {
             judul: string
             penulis: string
@@ -51,39 +72,37 @@ export async function POST(request: Request) {
 
         // Skip header row (row 1), start from row 2
         worksheet.eachRow((row, rowNumber) => {
-            if (rowNumber === 1) return // Skip header
+            if (rowNumber === 1) return
 
-            const judul = row.getCell(2).value?.toString()?.trim()
-            const penulis = row.getCell(3).value?.toString()?.trim()
+            const judul = extractExcelCellText(row.getCell(2).value)
+            const penulis = extractExcelCellText(row.getCell(3).value)
+            if (!judul || !penulis) return
 
-            if (!judul || !penulis) return // Skip empty rows
+            const penerbit = extractExcelCellText(row.getCell(4).value) || null
+            const tahunParsed = parseIndonesianNumber(row.getCell(5).value)
+            const tahunTerbit = tahunParsed && tahunParsed >= 1800 && tahunParsed <= 2100 ? Math.round(tahunParsed) : null
+            const isbn = extractExcelCellText(row.getCell(6).value) || null
+            const kategori = extractExcelCellText(row.getCell(7).value) || "Pelajaran"
 
-            const penerbit = row.getCell(4).value?.toString()?.trim() || null
-            const tahunTerbitVal = row.getCell(5).value
-            const tahunTerbit = tahunTerbitVal ? parseInt(tahunTerbitVal.toString()) : null
-            const isbn = row.getCell(6).value?.toString()?.trim() || null
-            const kategori = row.getCell(7).value?.toString()?.trim() || "Pelajaran"
-
-            // Parse kelas - can be "Kelas 1" or just "1"
-            const kelasVal = row.getCell(8).value?.toString()?.trim()
+            const kelasVal = extractExcelCellText(row.getCell(8).value)
             let kelas: number | null = null
             if (kelasVal) {
                 const kelasMatch = kelasVal.match(/\d+/)
                 if (kelasMatch) {
-                    kelas = parseInt(kelasMatch[0])
-                    if (kelas < 1 || kelas > 6) kelas = null
+                    const parsedK = parseInt(kelasMatch[0], 10)
+                    if (parsedK >= 1 && parsedK <= 6) kelas = parsedK
                 }
             }
 
-            const jumlahCopyVal = row.getCell(9).value
-            const jumlahCopy = jumlahCopyVal ? parseInt(jumlahCopyVal.toString()) || 1 : 1
-            const lokasi = row.getCell(10).value?.toString()?.trim() || null
+            const jumlahParsed = parseIndonesianNumber(row.getCell(9).value)
+            const jumlahCopy = jumlahParsed && jumlahParsed > 0 ? Math.round(jumlahParsed) : 1
+            const lokasi = extractExcelCellText(row.getCell(10).value) || null
 
             bukuToImport.push({
                 judul,
                 penulis,
                 penerbit,
-                tahunTerbit: isNaN(tahunTerbit as number) ? null : tahunTerbit,
+                tahunTerbit,
                 isbn,
                 kategori,
                 kelas,
@@ -96,7 +115,6 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: "No valid data found in file" }, { status: 400 })
         }
 
-        // Insert all books
         const result = await prisma.buku.createMany({
             data: bukuToImport,
             skipDuplicates: true,
@@ -105,7 +123,7 @@ export async function POST(request: Request) {
         return NextResponse.json({
             success: true,
             imported: result.count,
-            message: `Berhasil import ${result.count} buku`
+            message: `Berhasil import ${result.count} buku`,
         })
     } catch (error) {
         console.error("Error importing buku:", error)

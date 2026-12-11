@@ -20,7 +20,7 @@ export const authOptions: NextAuthOptions = {
                 // Capture IP address
                 let ip = "unknown"
                 if (req?.headers) {
-                    const headers = req.headers as any
+                    const headers = req.headers as Record<string, string | undefined> & { get?: (key: string) => string | null }
                     ip = headers.get?.("x-forwarded-for") ||
                         headers["x-forwarded-for"] ||
                         headers.get?.("x-real-ip") ||
@@ -60,7 +60,16 @@ export const authOptions: NextAuthOptions = {
                     fotoProfilUrl: user.fotoProfilUrl,
                     mapelDiampu: user.mapelDiampu,
                     loginIp: ip
-                } as any
+                } as {
+                    id: string
+                    name: string
+                    username: string
+                    role: string
+                    kelas: number | null
+                    fotoProfilUrl: string | null
+                    mapelDiampu: string | null
+                    loginIp: string
+                }
             }
         })
     ],
@@ -110,7 +119,7 @@ export const authOptions: NextAuthOptions = {
         async signIn({ user }) {
             try {
                 // Retrieve IP passed from authorize
-                const userWithIp = user as any
+                const userWithIp = user as { loginIp?: string }
                 const ip = userWithIp.loginIp || "unknown"
 
                 await prisma.activityLog.create({
@@ -141,5 +150,5 @@ export const authOptions: NextAuthOptions = {
             }
         }
     },
-    secret: process.env.NEXTAUTH_SECRET || "SDN2Nangerang2025SecretKey123!"
+    secret: process.env.NEXTAUTH_SECRET
 }

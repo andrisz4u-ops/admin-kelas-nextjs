@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic"
 // PUT /api/kalender/event/[id] - Update event (Admin only)
 export async function PUT(
     request: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     try {
         const session = await getServerSession(authOptions)
@@ -16,7 +16,7 @@ export async function PUT(
             return NextResponse.json({ error: "Akses ditolak. Hanya admin yang diizinkan." }, { status: 403 })
         }
 
-        const { id } = params
+        const { id } = await params
         const body = await request.json()
         const { judul, tanggalMulai, tanggalSelesai, tipe, isLibur, semester, deskripsi } = body
 
@@ -44,7 +44,7 @@ export async function PUT(
 // DELETE /api/kalender/event/[id] - Delete event (Admin only)
 export async function DELETE(
     request: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     try {
         const session = await getServerSession(authOptions)
@@ -52,7 +52,7 @@ export async function DELETE(
             return NextResponse.json({ error: "Akses ditolak. Hanya admin yang diizinkan." }, { status: 403 })
         }
 
-        const { id } = params
+        const { id } = await params
         await kalenderService.deleteEvent(id)
 
         return NextResponse.json({ success: true, message: "Agenda berhasil dihapus" })

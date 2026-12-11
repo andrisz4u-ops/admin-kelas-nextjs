@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
+import { canTeachMapel, isReadOnlyRole } from "@/lib/security"
+
+export const dynamic = "force-dynamic"
 
 // POST /api/jurnal/sync
 // Sinkronkan data kehadiran siswa (S/I/A dan nama siswa) dari tabel Absensi ke Agenda Mengajar (Jurnal)
@@ -12,6 +15,15 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
+        const userRole = session.user.role
+        const userKelas = session.user.kelas
+        if (isReadOnlyRole(userRole)) {
+            return NextResponse.json(
+                { error: "Role Anda hanya memiliki izin baca (view-only)." },
+                { status: 403 }
+            )
+        }
+
         const body = await request.json()
         const { kelas, tanggal } = body
 
@@ -19,7 +31,31 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "kelas dan tanggal wajib disertakan" }, { status: 400 })
         }
 
-        const kelasNum = parseInt(kelas)
+        const kelasNum = parseInt(String(kelas), 10)
+        if (Number.isNaN(kelasNum) || kelasNum < 1 || kelasNum > 6) {
+            return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
+
+        if (typeof tanggal !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
+            return NextResponse.json({ error: "Format tanggal harus YYYY-MM-DD" }, { status: 400 })
+        }
+
+        // Enforce class isolation for homeroom guru
+        if (userRole === "guru") {
+            if (!userKelas || userKelas !== kelasNum) {
+                return NextResponse.json(
+                    { error: `Akses ditolak. Anda tidak berhak menyinkronkan jurnal kelas ${kelasNum}.` },
+                    { status: 403 }
+                )
+            }
+        } else if (userRole !== "admin" && userRole !== "guru_mapel") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+        }
+
+        if (userRole === "guru_mapel" && (!session.user.mapelDiampu || !session.user.mapelDiampu.trim())) {
+            return NextResponse.json({ error: "Akses ditolak. Mata pelajaran yang diampu belum diatur." }, { status: 403 })
+        }
+
         const [y, m, d] = tanggal.split("-").map(Number)
         const queryDateStart = new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0))
         const queryDateEnd = new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999))
@@ -61,28 +97,52 @@ export async function POST(request: NextRequest) {
         if (aNames.length > 0) parts.push(`Alpa: ${aNames.join(", ")}`)
         const siswaAbsenText = parts.length > 0 ? parts.join(" | ") : null
 
-        // Update semua record Jurnal pada kelas dan tanggal ini
-        const updateResult = await prisma.jurnal.updateMany({
-            where: {
-                kelas: kelasNum,
-                tanggal: {
-                    gte: queryDateStart,
-                    lte: queryDateEnd,
+        // Update record Jurnal pada kelas dan tanggal ini (untuk guru_mapel, batasi hanya pada mapel yang diampu)
+        const syncPayload = {
+            jmlSakit: s,
+            jmlIzin: i,
+            jmlAlpha: a,
+            jmlHadir: hadir,
+            jmlTdkHadir: tdkHadir,
+            siswaAbsen: siswaAbsenText,
+        }
+
+        let updatedCount = 0
+        if (userRole === "guru_mapel") {
+            const candidateJournals = await prisma.jurnal.findMany({
+                where: {
+                    kelas: kelasNum,
+                    tanggal: { gte: queryDateStart, lte: queryDateEnd },
                 },
-            },
-            data: {
-                jmlSakit: s,
-                jmlIzin: i,
-                jmlAlpha: a,
-                jmlHadir: hadir,
-                jmlTdkHadir: tdkHadir,
-                siswaAbsen: siswaAbsenText,
-            },
-        })
+                select: { id: true, mapel: true },
+            })
+            const allowedIds = candidateJournals
+                .filter((j) => canTeachMapel(session.user.mapelDiampu, j.mapel))
+                .map((j) => j.id)
+            if (allowedIds.length > 0) {
+                const res = await prisma.jurnal.updateMany({
+                    where: { id: { in: allowedIds } },
+                    data: syncPayload,
+                })
+                updatedCount = res.count
+            }
+        } else {
+            const updateResult = await prisma.jurnal.updateMany({
+                where: {
+                    kelas: kelasNum,
+                    tanggal: {
+                        gte: queryDateStart,
+                        lte: queryDateEnd,
+                    },
+                },
+                data: syncPayload,
+            })
+            updatedCount = updateResult.count
+        }
 
         return NextResponse.json({
             success: true,
-            updatedCount: updateResult.count,
+            updatedCount,
             attendance: {
                 s,
                 i,

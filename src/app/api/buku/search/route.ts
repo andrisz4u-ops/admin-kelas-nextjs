@@ -1,10 +1,26 @@
 import { NextResponse } from "next/server"
+import { getServerSession } from "next-auth"
+import { authOptions } from "@/lib/auth"
+import { rateLimit } from "@/lib/rateLimit"
 
 export const dynamic = 'force-dynamic'
 
 // Search books using Google Books API (no API key required for basic searches)
 export async function GET(request: Request) {
     try {
+        const session = await getServerSession(authOptions)
+        if (!session) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+
+        const limiter = rateLimit(`buku-search:${session.user.id}`, {
+            intervalMs: 60 * 1000,
+            maxRequests: 30,
+        })
+        if (!limiter.success) {
+            return NextResponse.json({ error: "Terlalu banyak pencarian buku. Coba lagi sebentar." }, { status: 429 })
+        }
+
         const { searchParams } = new URL(request.url)
         const query = searchParams.get("q")
         const isbn = searchParams.get("isbn")
@@ -16,14 +32,18 @@ export async function GET(request: Request) {
         // Build search query
         let searchQuery = ""
         if (isbn) {
-            searchQuery = `isbn:${isbn}`
+            searchQuery = `isbn:${isbn.trim()}`
         } else if (query) {
-            searchQuery = query
+            searchQuery = query.trim()
         }
 
-        const googleBooksUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(searchQuery)}&maxResults=40&langRestrict=id`
+        // Do not restrict language on ISBN lookup so international ISBNs also resolve
+        const langParam = isbn ? "" : "&langRestrict=id"
+        const googleBooksUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(searchQuery)}&maxResults=40${langParam}`
 
-        const response = await fetch(googleBooksUrl)
+        const response = await fetch(googleBooksUrl, {
+            signal: AbortSignal.timeout(8000),
+        })
         if (!response.ok) {
             throw new Error("Failed to fetch from Google Books API")
         }

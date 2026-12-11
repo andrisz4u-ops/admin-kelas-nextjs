@@ -65,10 +65,11 @@ export async function POST(request: NextRequest) {
         })
 
         return NextResponse.json(siswa, { status: 201 })
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error("Error creating siswa:", error)
-        if (error.message === "NIS sudah terdaftar") {
-            return NextResponse.json({ error: error.message }, { status: 400 })
+        const message = error instanceof Error ? error.message : ""
+        if (message === "NIS sudah terdaftar") {
+            return NextResponse.json({ error: message }, { status: 400 })
         }
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

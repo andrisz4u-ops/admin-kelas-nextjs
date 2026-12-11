@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
+import { validateProfilePhotoUrl } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
 
@@ -50,7 +51,7 @@ export async function POST(request: NextRequest) {
         const { name, username, currentPassword, newPassword, fotoProfilUrl } = await request.json()
 
         // Prepare update data
-        const updateData: any = {}
+        const updateData: Record<string, unknown> = {}
 
         // Update name if provided
         if (name && name.trim() !== "") {
@@ -101,9 +102,13 @@ export async function POST(request: NextRequest) {
             updateData.password = await bcrypt.hash(newPassword, 10)
         }
 
-        // Update profile photo if provided (allow string URL or null to remove photo)
+        // Update profile photo if provided (allow validated raster image data URL, safe static path, or null)
         if (fotoProfilUrl !== undefined) {
-            updateData.fotoProfilUrl = fotoProfilUrl
+            const photoValidation = validateProfilePhotoUrl(fotoProfilUrl)
+            if (!photoValidation.valid) {
+                return NextResponse.json({ error: photoValidation.error }, { status: 400 })
+            }
+            updateData.fotoProfilUrl = photoValidation.normalized
         }
 
         // Only update if there's something to update

@@ -69,12 +69,15 @@ export async function GET() {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const ip = getClientIp(request)
-        const limiter = rateLimit(`db-maintenance:${ip}`, { intervalMs: 60 * 1000, maxRequests: 10 })
+        const limiter = rateLimit(`db-maintenance:${session.user.id}`, { intervalMs: 60 * 1000, maxRequests: 10 })
         if (!limiter.success) {
             return NextResponse.json({
                 error: "Terlalu banyak permintaan maintenance database. Silakan tunggu 1 menit.",
@@ -86,8 +89,18 @@ export async function POST(request: NextRequest) {
 
         switch (action) {
             case "reset-absensi": {
-                // Reset all attendance data
-                const deleted = await prisma.absensi.deleteMany({})
+                const deleted = await prisma.$transaction(async (tx) => {
+                    const res = await tx.absensi.deleteMany({})
+                    await tx.activityLog.create({
+                        data: {
+                            userId: session.user.id,
+                            action: "RESET_ABSENSI",
+                            details: `Menghapus seluruh ${res.count} data absensi siswa`,
+                            ipAddress: ip,
+                        }
+                    })
+                    return res
+                })
                 return NextResponse.json({
                     success: true,
                     message: `${deleted.count} data absensi berhasil dihapus`
@@ -95,32 +108,52 @@ export async function POST(request: NextRequest) {
             }
 
             case "reset-absensi-year": {
-                // Reset attendance for specific year
-                const year = options?.year
-                if (!year) {
-                    return NextResponse.json({ error: "Tahun harus diisi" }, { status: 400 })
+                const yearNum = parseInt(String(options?.year || ""), 10)
+                if (Number.isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
+                    return NextResponse.json({ error: "Tahun tidak valid (2000-2100)" }, { status: 400 })
                 }
 
-                const startDate = new Date(`${year}-01-01`)
-                const endDate = new Date(`${year}-12-31`)
+                const startDate = new Date(Date.UTC(yearNum, 0, 1, 0, 0, 0, 0))
+                const endDate = new Date(Date.UTC(yearNum, 11, 31, 23, 59, 59, 999))
 
-                const deleted = await prisma.absensi.deleteMany({
-                    where: {
-                        tanggal: {
-                            gte: startDate,
-                            lte: endDate
+                const deleted = await prisma.$transaction(async (tx) => {
+                    const res = await tx.absensi.deleteMany({
+                        where: {
+                            tanggal: {
+                                gte: startDate,
+                                lte: endDate
+                            }
                         }
-                    }
+                    })
+                    await tx.activityLog.create({
+                        data: {
+                            userId: session.user.id,
+                            action: "RESET_ABSENSI",
+                            details: `Menghapus ${res.count} data absensi tahun ${yearNum}`,
+                            ipAddress: ip,
+                        }
+                    })
+                    return res
                 })
                 return NextResponse.json({
                     success: true,
-                    message: `${deleted.count} data absensi tahun ${year} berhasil dihapus`
+                    message: `${deleted.count} data absensi tahun ${yearNum} berhasil dihapus`
                 })
             }
 
             case "reset-nilai": {
-                // Reset all grades
-                const deleted = await prisma.nilai.deleteMany({})
+                const deleted = await prisma.$transaction(async (tx) => {
+                    const res = await tx.nilai.deleteMany({})
+                    await tx.activityLog.create({
+                        data: {
+                            userId: session.user.id,
+                            action: "RESET_NILAI",
+                            details: `Menghapus seluruh ${res.count} data nilai siswa`,
+                            ipAddress: ip,
+                        }
+                    })
+                    return res
+                })
                 return NextResponse.json({
                     success: true,
                     message: `${deleted.count} data nilai berhasil dihapus`
@@ -128,8 +161,18 @@ export async function POST(request: NextRequest) {
             }
 
             case "reset-jurnal": {
-                // Reset all journals
-                const deleted = await prisma.jurnal.deleteMany({})
+                const deleted = await prisma.$transaction(async (tx) => {
+                    const res = await tx.jurnal.deleteMany({})
+                    await tx.activityLog.create({
+                        data: {
+                            userId: session.user.id,
+                            action: "RESET_JURNAL",
+                            details: `Menghapus seluruh ${res.count} data jurnal mengajar`,
+                            ipAddress: ip,
+                        }
+                    })
+                    return res
+                })
                 return NextResponse.json({
                     success: true,
                     message: `${deleted.count} data jurnal berhasil dihapus`
@@ -184,7 +227,7 @@ export async function POST(request: NextRequest) {
                 ])
 
                 const backup = {
-                    appName: "Administrasi Wali Kelas SDN 2 Nangerang",
+                    appName: `Administrasi Wali Kelas ${schoolSettings?.namaSekolah || "SDN 2 Nangerang"}`,
                     exportDate: new Date().toISOString(),
                     version: "2.0",
                     summary: {

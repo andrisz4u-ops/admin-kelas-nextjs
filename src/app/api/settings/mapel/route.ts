@@ -44,40 +44,42 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const { kelas, mapelList } = await request.json()
+        const kelasNum = parseInt(String(kelas), 10)
 
-        if (!kelas || !Array.isArray(mapelList)) {
+        if (Number.isNaN(kelasNum) || kelasNum < 1 || kelasNum > 6 || !Array.isArray(mapelList)) {
             return NextResponse.json({ error: "Invalid data" }, { status: 400 })
         }
 
-        // Update or create custom names for each mapel
-        for (const mapel of mapelList) {
-            const { code, name } = mapel
-
-            if (name === code) {
-                // If name matches code, delete custom entry (use default)
-                await prisma.mapelKelas.deleteMany({
-                    where: { kelas, mapelCode: code }
-                })
-            } else {
-                // Create or update custom name
-                await prisma.mapelKelas.upsert({
+        // Execute atomically in a single transaction
+        await prisma.$transaction(
+            mapelList.map((mapel: { code: string; name: string }) => {
+                const { code, name } = mapel
+                if (name === code) {
+                    return prisma.mapelKelas.deleteMany({
+                        where: { kelas: kelasNum, mapelCode: code }
+                    })
+                }
+                return prisma.mapelKelas.upsert({
                     where: {
-                        kelas_mapelCode: { kelas, mapelCode: code }
+                        kelas_mapelCode: { kelas: kelasNum, mapelCode: code }
                     },
                     update: { namaMapel: name },
                     create: {
-                        kelas,
+                        kelas: kelasNum,
                         mapelCode: code,
                         namaMapel: name,
                     }
                 })
-            }
-        }
+            })
+        )
 
         return NextResponse.json({ success: true })
     } catch (error) {

@@ -1,8 +1,17 @@
-import * as XLSX from "xlsx-js-style"
 import toast from "react-hot-toast"
 import { RekapSiswa, RekapMeta, MONTH_NAMES } from "./types"
+import { downloadWorkbook } from "@/lib/browserExcel"
+import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
+import { sanitizeExcelCell } from "@/lib/security"
 
-export function exportRekapToExcel(params: {
+const THIN_BORDER = {
+    top: { style: "thin" as const, color: { argb: "FF000000" } },
+    bottom: { style: "thin" as const, color: { argb: "FF000000" } },
+    left: { style: "thin" as const, color: { argb: "FF000000" } },
+    right: { style: "thin" as const, color: { argb: "FF000000" } },
+}
+
+export async function exportRekapToExcel(params: {
     recap: RekapSiswa[]
     meta: RekapMeta | null
     type: "month" | "semester"
@@ -10,7 +19,7 @@ export function exportRekapToExcel(params: {
     year: number
     semester: number
     kelas: number
-}) {
+}): Promise<void> {
     const { recap, meta, type, month, year, semester, kelas } = params
 
     if (recap.length === 0 || !meta) {
@@ -18,340 +27,281 @@ export function exportRekapToExcel(params: {
         return
     }
 
-    const periodLabel = type === "month"
-        ? `${MONTH_NAMES[month]} ${year}`
-        : `Semester ${semester} ${semester === 1 ? year : year - 1}/${year}`
+    try {
+        const ExcelJSModule = await import("exceljs")
+        const WorkbookCtor = ExcelJSModule.default?.Workbook || ExcelJSModule.Workbook
+        const wb = new WorkbookCtor()
 
-    // Generate dynamic daily headers
-    const start = new Date(meta.startDate)
-    const end = new Date(meta.endDate)
-    const dateHeaders: string[] = []
-    const dateKeys: string[] = []
+        const periodLabel =
+            type === "month"
+                ? `${MONTH_NAMES[month]} ${year}`
+                : `Semester ${semester} ${meta.tahunAjaran || `${semester === 1 ? year : year - 1}/${year}`}`
 
-    const current = new Date(start)
-    while (current <= end) {
-        dateHeaders.push(current.getDate().toString())
-        const y = current.getFullYear()
-        const m = String(current.getMonth() + 1).padStart(2, '0')
-        const d = String(current.getDate()).padStart(2, '0')
-        dateKeys.push(`${y}-${m}-${d}`)
-        current.setDate(current.getDate() + 1)
-    }
+        let sheetName = periodLabel.replace(/[\\/?*[\]:]/g, "-").trim()
+        sheetName = sheetName.length > 30 ? sheetName.substring(0, 30) : sheetName || "Rekap"
 
-    // Helper style objects
-    const borderStyle = {
-        top: { style: "thin", color: { rgb: "000000" } },
-        bottom: { style: "thin", color: { rgb: "000000" } },
-        left: { style: "thin", color: { rgb: "000000" } },
-        right: { style: "thin", color: { rgb: "000000" } }
-    }
+        const ws = wb.addWorksheet(sheetName)
+        const holidaySet = new Set(meta.holidaysInPeriod || [])
 
-    const titleStyle = {
-        font: { bold: true, sz: 14 },
-        alignment: { horizontal: "center", vertical: "center" }
-    }
+        if (type === "month") {
+            const start = parseToUTCMidnight(meta.startDate)
+            const end = parseToUTCMidnight(meta.endDate)
+            const dateHeaders: string[] = []
+            const dateKeys: string[] = []
+            const isOffDay: boolean[] = []
 
-    const wsData: any[][] = []
-    let ws: any
-
-    const getRef = (r: number, c: number) => XLSX.utils.encode_cell({ r, c })
-
-    if (type === "month") {
-        // --- MONTHLY (DAILY) LAYOUT ---
-        const matrixHeaders = ["No", "NIS", "Nama Siswa", ...dateHeaders]
-
-        const matrixRows = recap.map((s, i) => {
-            const dailyCells = dateKeys.map(dateKey => s.dailyLogs?.[dateKey] || "")
-            return [i + 1, s.nis, s.nama, ...dailyCells]
-        })
-
-        const summaryColsMerge = 2
-        const rawSummaryStats = ["Hadir (H)", "Sakit (S)", "Izin (I)", "Alpha (A)", "Hari Efektif", "Persentase (%)"]
-
-        const finalSummaryHeaderRow = ["No", "NIS", "Nama Siswa"]
-        rawSummaryStats.forEach(h => {
-            finalSummaryHeaderRow.push(h)
-            for (let k = 1; k < summaryColsMerge; k++) finalSummaryHeaderRow.push("")
-        })
-
-        const finalSummaryRows = recap.map((s, i) => {
-            const row: any[] = [i + 1, s.nis, s.nama]
-            const stats = [s.hadir, s.sakit, s.izin, s.alpha, s.totalSchoolDays, s.percentage + "%"]
-            stats.forEach(val => {
-                row.push(val)
-                for (let k = 1; k < summaryColsMerge; k++) row.push("")
-            })
-            return row
-        })
-
-        wsData.push([`Rekap Absensi Kelas ${kelas}`])
-        wsData.push([`Periode: ${periodLabel}`])
-        wsData.push([])
-
-        wsData.push(matrixHeaders)
-        wsData.push(...matrixRows)
-
-        wsData.push([])
-        wsData.push([])
-
-        wsData.push(finalSummaryHeaderRow)
-        wsData.push(...finalSummaryRows)
-
-        ws = XLSX.utils.aoa_to_sheet(wsData)
-
-        const totalWidth = 3 + dateHeaders.length
-        ws['!merges'] = [
-            { s: { r: 0, c: 0 }, e: { r: 0, c: totalWidth - 1 } },
-            { s: { r: 1, c: 0 }, e: { r: 1, c: totalWidth - 1 } }
-        ]
-
-        if (!ws['A1']) ws['A1'] = { v: `Rekap Absensi Kelas ${kelas}`, t: 's' }
-        ws['A1'].s = titleStyle
-        if (!ws['A2']) ws['A2'] = { v: `Periode: ${periodLabel}`, t: 's' }
-        ws['A2'].s = { ...titleStyle, font: { bold: true, sz: 12 } }
-
-        const matrixStartRow = 4
-        const matrixEndRow = 3 + matrixRows.length
-
-        for (let C = 0; C < matrixHeaders.length; C++) {
-            const ref = getRef(3, C)
-            if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-            ws[ref].s = {
-                border: borderStyle,
-                fill: { fgColor: { rgb: "E0E0E0" } },
-                font: { bold: true },
-                alignment: { horizontal: "center", vertical: "center" }
+            const cur = new Date(start.getTime())
+            let guard = 0
+            while (cur <= end && guard < 40) {
+                const key = formatUTCDateString(cur)
+                dateHeaders.push(String(cur.getUTCDate()))
+                dateKeys.push(key)
+                const dow = cur.getUTCDay()
+                isOffDay.push(dow === 0 || dow === 6 || holidaySet.has(key))
+                cur.setUTCDate(cur.getUTCDate() + 1)
+                guard++
             }
-            if (C >= 3) {
-                const dateIndex = C - 3
-                const dateStr = dateKeys[dateIndex]
-                const dateDate = new Date(dateStr)
-                const isWeekend = dateDate.getDay() === 0 || dateDate.getDay() === 6
-                const isHoliday = meta.holidaysInPeriod && meta.holidaysInPeriod.includes(dateStr)
-                if (isWeekend || isHoliday) {
-                    ws[ref].s.fill = { fgColor: { rgb: "D99694" } }
-                    ws[ref].s.font = { bold: true, color: { rgb: "000000" } }
+
+            const totalWidth = 3 + dateHeaders.length
+
+            // Title rows
+            ws.mergeCells(1, 1, 1, totalWidth)
+            ws.getCell(1, 1).value = `Rekap Absensi Kelas ${kelas}`
+            ws.getCell(1, 1).font = { bold: true, size: 14 }
+            ws.getCell(1, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.mergeCells(2, 1, 2, totalWidth)
+            ws.getCell(2, 1).value = `Periode: ${periodLabel}`
+            ws.getCell(2, 1).font = { bold: true, size: 12 }
+            ws.getCell(2, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.addRow([])
+
+            // Matrix headers (row 4)
+            const headerRow = ws.addRow(["No", "NIS", "Nama Siswa", ...dateHeaders])
+            headerRow.eachCell((cell, colNum) => {
+                cell.border = THIN_BORDER
+                cell.font = { bold: true }
+                cell.alignment = { horizontal: "center", vertical: "middle" }
+                const off = colNum >= 4 && isOffDay[colNum - 4]
+                cell.fill = {
+                    type: "pattern",
+                    pattern: "solid",
+                    fgColor: { argb: off ? "FFD99694" : "FFE0E0E0" },
                 }
-            }
-        }
+            })
 
-        for (let R = matrixStartRow; R <= matrixEndRow; R++) {
-            const rowIdx = R - matrixStartRow
-            const rowData = matrixRows[rowIdx]
-            if (!rowData) continue
-
-            for (let C = 0; C < matrixHeaders.length; C++) {
-                const ref = getRef(R, C)
-                if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-                ws[ref].s = { border: borderStyle }
-                if (C === 0 || C === 1 || C >= 3) ws[ref].s.alignment = { horizontal: "center" }
-
-                if (C >= 3) {
-                    const dateIndex = C - 3
-                    const dateStr = dateKeys[dateIndex]
-                    const dateDate = new Date(dateStr)
-                    const isWeekend = dateDate.getDay() === 0 || dateDate.getDay() === 6
-                    const isHoliday = meta.holidaysInPeriod && meta.holidaysInPeriod.includes(dateStr)
-                    if (isWeekend || isHoliday) {
-                        ws[ref].v = "X"
-                        ws[ref].s.fill = { fgColor: { rgb: "D99694" } }
-                        ws[ref].s.font = { color: { rgb: "000000" }, bold: true }
+            // Matrix data rows
+            recap.forEach((s, i) => {
+                const dailyCells = dateKeys.map((dateKey, idx) =>
+                    isOffDay[idx] ? "X" : s.dailyLogs?.[dateKey] || ""
+                )
+                const row = ws.addRow([i + 1, sanitizeExcelCell(s.nis), sanitizeExcelCell(s.nama), ...dailyCells])
+                row.eachCell((cell, colNum) => {
+                    cell.border = THIN_BORDER
+                    if (colNum === 1 || colNum === 2 || colNum >= 4) {
+                        cell.alignment = { horizontal: "center", vertical: "middle" }
+                    } else {
+                        cell.alignment = { horizontal: "left", vertical: "middle" }
                     }
-                }
-            }
-        }
-
-        const summaryHeaderRowIdx = matrixEndRow + 3
-        const summaryStartRowIdx = summaryHeaderRowIdx + 1
-        const summaryEndRowIdx = summaryHeaderRowIdx + finalSummaryRows.length
-
-        for (let R = summaryHeaderRowIdx; R <= summaryEndRowIdx; R++) {
-            for (let i = 0; i < rawSummaryStats.length; i++) {
-                const startCol = 3 + (i * summaryColsMerge)
-                const endCol = startCol + summaryColsMerge - 1
-                ws['!merges'].push({ s: { r: R, c: startCol }, e: { r: R, c: endCol } })
-            }
-        }
-
-        for (let C = 0; C < finalSummaryHeaderRow.length; C++) {
-            const ref = getRef(summaryHeaderRowIdx, C)
-            if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-            ws[ref].s = {
-                border: borderStyle,
-                fill: { fgColor: { rgb: "E0E0E0" } },
-                font: { bold: true },
-                alignment: { horizontal: "center", vertical: "center" }
-            }
-        }
-
-        for (let R = summaryStartRowIdx; R <= summaryEndRowIdx; R++) {
-            for (let C = 0; C < finalSummaryHeaderRow.length; C++) {
-                const ref = getRef(R, C)
-                if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-                ws[ref].s = { border: borderStyle }
-                ws[ref].s.alignment = { horizontal: "center", vertical: "center" }
-                if (C === 2) ws[ref].s.alignment = { horizontal: "left", vertical: "center" }
-            }
-        }
-
-        ws["!cols"] = [
-            { wch: 5 }, { wch: 12 }, { wch: 30 },
-            ...dateHeaders.map(() => ({ wch: 4 }))
-        ]
-
-    } else {
-        // --- SEMESTER LAYOUT ---
-        const startD = new Date(meta.startDate)
-        const endD = new Date(meta.endDate)
-        const monthsInSemester: { index: number, name: string, year: number }[] = []
-
-        let currentM = new Date(startD)
-        currentM.setDate(1)
-
-        while (currentM <= endD) {
-            monthsInSemester.push({
-                index: currentM.getMonth(),
-                name: MONTH_NAMES[currentM.getMonth()],
-                year: currentM.getFullYear()
+                    if (colNum >= 4 && isOffDay[colNum - 4]) {
+                        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD99694" } }
+                        cell.font = { bold: true, color: { argb: "FF000000" } }
+                    }
+                })
             })
-            currentM.setMonth(currentM.getMonth() + 1)
-        }
 
-        const monthHeaderRow: any[] = ["No", "NIS", "Nama Siswa"]
-        const subHeaderRow: any[] = ["", "", ""]
+            ws.addRow([])
+            ws.addRow([])
 
-        monthsInSemester.forEach(m => {
-            monthHeaderRow.push(m.name)
-            monthHeaderRow.push("", "", "")
-            subHeaderRow.push("H", "S", "I", "A")
-        })
+            // Summary table
+            const summaryHeaders = [
+                "No",
+                "NIS",
+                "Nama Siswa",
+                "Hadir (H)",
+                "Sakit (S)",
+                "Izin (I)",
+                "Alpha (A)",
+                "Hari Efektif",
+                "Persentase (%)",
+            ]
+            const sumHeaderRow = ws.addRow(summaryHeaders)
+            sumHeaderRow.eachCell((cell) => {
+                cell.border = THIN_BORDER
+                cell.font = { bold: true }
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE0E0E0" } }
+                cell.alignment = { horizontal: "center", vertical: "middle" }
+            })
 
-        const semesterRows = recap.map((s, i) => {
-            const rowData: any[] = [i + 1, s.nis, s.nama]
-            monthsInSemester.forEach(m => {
-                let h = 0, sk = 0, iz = 0, al = 0
-                if (s.dailyLogs) {
-                    for (const [dateStr, status] of Object.entries(s.dailyLogs)) {
-                        const d = new Date(dateStr)
-                        if (d.getMonth() === m.index && d.getFullYear() === m.year) {
-                            if (status === 'H') h++
-                            else if (status === 'S') sk++
-                            else if (status === 'I') iz++
-                            else if (status === 'A') al++
+            recap.forEach((s, i) => {
+                const row = ws.addRow([
+                    i + 1,
+                    sanitizeExcelCell(s.nis),
+                    sanitizeExcelCell(s.nama),
+                    s.hadir,
+                    s.sakit,
+                    s.izin,
+                    s.alpha,
+                    s.totalSchoolDays,
+                    `${s.percentage}%`,
+                ])
+                row.eachCell((cell, colNum) => {
+                    cell.border = THIN_BORDER
+                    cell.alignment = {
+                        horizontal: colNum === 3 ? "left" : "center",
+                        vertical: "middle",
+                    }
+                })
+            })
+
+            ws.columns = [
+                { width: 5 },
+                { width: 14 },
+                { width: 30 },
+                ...dateHeaders.map(() => ({ width: 4.5 })),
+            ]
+        } else {
+            // Semester layout (Pure UTC months iteration)
+            const startD = parseToUTCMidnight(meta.startDate)
+            const endD = parseToUTCMidnight(meta.endDate)
+            const monthsInSemester: { index: number; name: string; year: number }[] = []
+
+            const currentM = new Date(Date.UTC(startD.getUTCFullYear(), startD.getUTCMonth(), 1))
+            let guard = 0
+            while (currentM <= endD && guard < 12) {
+                monthsInSemester.push({
+                    index: currentM.getUTCMonth(),
+                    name: MONTH_NAMES[currentM.getUTCMonth()],
+                    year: currentM.getUTCFullYear(),
+                })
+                currentM.setUTCMonth(currentM.getUTCMonth() + 1)
+                guard++
+            }
+
+            const totalSemWidth = 3 + monthsInSemester.length * 4
+
+            ws.mergeCells(1, 1, 1, totalSemWidth)
+            ws.getCell(1, 1).value = `Rekap Absensi Kelas ${kelas}`
+            ws.getCell(1, 1).font = { bold: true, size: 14 }
+            ws.getCell(1, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.mergeCells(2, 1, 2, totalSemWidth)
+            ws.getCell(2, 1).value = `Periode: ${periodLabel}`
+            ws.getCell(2, 1).font = { bold: true, size: 12 }
+            ws.getCell(2, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.addRow([])
+
+            const monthHeaderRowVals: string[] = ["No", "NIS", "Nama Siswa"]
+            const subHeaderRowVals: string[] = ["", "", ""]
+            monthsInSemester.forEach((m) => {
+                monthHeaderRowVals.push(m.name, "", "", "")
+                subHeaderRowVals.push("H", "S", "I", "A")
+            })
+
+            const r4 = ws.addRow(monthHeaderRowVals)
+            const r5 = ws.addRow(subHeaderRowVals)
+
+            ws.mergeCells(4, 1, 5, 1)
+            ws.mergeCells(4, 2, 5, 2)
+            ws.mergeCells(4, 3, 5, 3)
+            monthsInSemester.forEach((_, idx) => {
+                const startCol = 4 + idx * 4
+                ws.mergeCells(4, startCol, 4, startCol + 3)
+            })
+
+            ;[r4, r5].forEach((row, rIdx) => {
+                row.eachCell((cell, colNum) => {
+                    cell.border = THIN_BORDER
+                    cell.font = { bold: true }
+                    cell.alignment = { horizontal: "center", vertical: "middle" }
+                    cell.fill = {
+                        type: "pattern",
+                        pattern: "solid",
+                        fgColor: { argb: rIdx === 0 && colNum >= 4 ? "FFD1E7DD" : "FFE0E0E0" },
+                    }
+                })
+            })
+
+            recap.forEach((s, i) => {
+                const rowVals: Array<string | number> = [i + 1, sanitizeExcelCell(s.nis), sanitizeExcelCell(s.nama)]
+                monthsInSemester.forEach((m) => {
+                    let h = 0,
+                        sk = 0,
+                        iz = 0,
+                        al = 0
+                    if (s.dailyLogs) {
+                        for (const [dateStr, status] of Object.entries(s.dailyLogs)) {
+                            const parts = dateStr.split("-").map(Number)
+                            if (parts[0] === m.year && parts[1] - 1 === m.index) {
+                                if (status === "H") h++
+                                else if (status === "S") sk++
+                                else if (status === "I") iz++
+                                else if (status === "A") al++
+                            }
                         }
                     }
-                }
-                rowData.push(h, sk, iz, al)
+                    rowVals.push(h, sk, iz, al)
+                })
+                const row = ws.addRow(rowVals)
+                row.eachCell((cell, colNum) => {
+                    cell.border = THIN_BORDER
+                    cell.alignment = { horizontal: colNum === 3 ? "left" : "center", vertical: "middle" }
+                })
             })
-            return rowData
-        })
 
-        const summaryHeaders = ["No", "NIS", "Nama Siswa", "Hadir (H)", "Sakit (S)", "Izin (I)", "Alpha (A)", "Total Hari Efektif", "Persentase (%)"]
-        const summaryRows = recap.map((s, i) => [
-            i + 1, s.nis, s.nama, s.hadir, s.sakit, s.izin, s.alpha, s.totalSchoolDays, s.percentage
-        ])
+            ws.addRow([])
+            ws.addRow([])
 
-        wsData.push([`Rekap Absensi Kelas ${kelas}`])
-        wsData.push([`Periode: ${periodLabel}`])
-        wsData.push([])
+            const summaryHeaders = [
+                "No",
+                "NIS",
+                "Nama Siswa",
+                "Hadir (H)",
+                "Sakit (S)",
+                "Izin (I)",
+                "Alpha (A)",
+                "Total Hari Efektif",
+                "Persentase (%)",
+            ]
+            const sumHeaderRow = ws.addRow(summaryHeaders)
+            sumHeaderRow.eachCell((cell) => {
+                cell.border = THIN_BORDER
+                cell.font = { bold: true }
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE0E0E0" } }
+                cell.alignment = { horizontal: "center", vertical: "middle" }
+            })
 
-        wsData.push(monthHeaderRow)
-        wsData.push(subHeaderRow)
-        wsData.push(...semesterRows)
+            recap.forEach((s, i) => {
+                const row = ws.addRow([
+                    i + 1,
+                    sanitizeExcelCell(s.nis),
+                    sanitizeExcelCell(s.nama),
+                    s.hadir,
+                    s.sakit,
+                    s.izin,
+                    s.alpha,
+                    s.totalSchoolDays,
+                    s.percentage,
+                ])
+                row.eachCell((cell, colNum) => {
+                    cell.border = THIN_BORDER
+                    cell.alignment = { horizontal: colNum === 3 ? "left" : "center", vertical: "middle" }
+                })
+            })
 
-        wsData.push([])
-        wsData.push([])
-
-        wsData.push(summaryHeaders)
-        wsData.push(...summaryRows)
-
-        ws = XLSX.utils.aoa_to_sheet(wsData)
-
-        const totalSemWidth = 3 + (monthsInSemester.length * 4)
-
-        ws['!merges'] = [
-            { s: { r: 0, c: 0 }, e: { r: 0, c: totalSemWidth - 1 } },
-            { s: { r: 1, c: 0 }, e: { r: 1, c: totalSemWidth - 1 } },
-            { s: { r: 3, c: 0 }, e: { r: 4, c: 0 } },
-            { s: { r: 3, c: 1 }, e: { r: 4, c: 1 } },
-            { s: { r: 3, c: 2 }, e: { r: 4, c: 2 } },
-        ]
-
-        monthsInSemester.forEach((_, idx) => {
-            const startCol = 3 + (idx * 4)
-            ws['!merges'].push({ s: { r: 3, c: startCol }, e: { r: 3, c: startCol + 3 } })
-        })
-
-        if (!ws['A1']) ws['A1'] = { v: `Rekap Absensi Kelas ${kelas}`, t: 's' }
-        ws['A1'].s = titleStyle
-        if (!ws['A2']) ws['A2'] = { v: `Periode: ${periodLabel}`, t: 's' }
-        ws['A2'].s = { ...titleStyle, font: { bold: true, sz: 12 } }
-
-        for (let R = 3; R <= 4; R++) {
-            for (let C = 0; C < totalSemWidth; C++) {
-                const ref = getRef(R, C)
-                if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-                ws[ref].s = {
-                    border: borderStyle,
-                    fill: { fgColor: { rgb: "E0E0E0" } },
-                    font: { bold: true },
-                    alignment: { horizontal: "center", vertical: "center" }
-                }
-                if (R === 3 && C >= 3) {
-                    ws[ref].s.fill = { fgColor: { rgb: "D1E7DD" } }
-                }
-            }
+            const cols: { width: number }[] = [{ width: 5 }, { width: 14 }, { width: 30 }]
+            monthsInSemester.forEach(() => {
+                cols.push({ width: 5 }, { width: 5 }, { width: 5 }, { width: 5 })
+            })
+            ws.columns = cols
         }
 
-        const semRowsStart = 5
-        const semRowsEnd = 4 + semesterRows.length
-
-        for (let R = semRowsStart; R <= semRowsEnd; R++) {
-            for (let C = 0; C < totalSemWidth; C++) {
-                const ref = getRef(R, C)
-                if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-                ws[ref].s = { border: borderStyle }
-                if (C === 0 || C === 1 || C >= 3) ws[ref].s.alignment = { horizontal: "center" }
-            }
-        }
-
-        const sumStartIndex = semRowsEnd + 3
-        const sumStartRow = sumStartIndex + 1
-        const sumEndRow = sumStartIndex + summaryRows.length
-
-        for (let C = 0; C < summaryHeaders.length; C++) {
-            const ref = getRef(sumStartIndex, C)
-            if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-            ws[ref].s = {
-                border: borderStyle,
-                fill: { fgColor: { rgb: "E0E0E0" } },
-                font: { bold: true },
-                alignment: { horizontal: "center", vertical: "center" }
-            }
-        }
-        for (let R = sumStartRow; R <= sumEndRow; R++) {
-            for (let C = 0; C < summaryHeaders.length; C++) {
-                const ref = getRef(R, C)
-                if (!ws[ref]) ws[ref] = { v: "", t: 's' }
-                ws[ref].s = { border: borderStyle }
-                if (C !== 2) ws[ref].s.alignment = { horizontal: "center" }
-            }
-        }
-
-        const cols = [
-            { wch: 5 }, { wch: 12 }, { wch: 30 }
-        ]
-        monthsInSemester.forEach(() => {
-            cols.push({ wch: 5 }, { wch: 5 }, { wch: 5 }, { wch: 5 })
-        })
-        ws["!cols"] = cols
+        await downloadWorkbook(wb, `Rekap_Absensi_Kelas${kelas}_${sheetName}.xlsx`)
+        toast.success("Excel berhasil didownload!")
+    } catch (error) {
+        console.error("Export rekap absensi error:", error)
+        toast.error("Gagal mengexport Excel")
     }
-
-    const wb = XLSX.utils.book_new()
-    let sheetName = periodLabel.replace(/[\/\\\?\*\[\]\:]/g, "-")
-    sheetName = sheetName.length > 30 ? sheetName.substring(0, 30) : sheetName
-
-    XLSX.utils.book_append_sheet(wb, ws, sheetName)
-    XLSX.writeFile(wb, `Rekap_Absensi_Kelas${kelas}_${sheetName}.xlsx`)
-    toast.success("Excel berhasil didownload!")
 }

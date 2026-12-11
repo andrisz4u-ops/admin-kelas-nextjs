@@ -3,7 +3,9 @@
 import { useState, useEffect, useCallback } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import * as XLSX from "xlsx"
+import { exportJsonToExcel, readExcelRowsFromBuffer } from "@/lib/browserExcel"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface Siswa {
     id: string
@@ -20,6 +22,7 @@ interface Siswa {
 
 export default function SiswaPage() {
     const { data: session } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
     const isGuru = session?.user?.role === "guru"
     const isPengawas = session?.user?.role === "pengawas"
@@ -43,8 +46,12 @@ export default function SiswaPage() {
 
     const canEditSiswa = isAdmin || (isGuru && !showAlumni && kelas === userKelas)
 
-    // Cek query param ?kelas= dan lock kelas untuk guru biasa
+    // Lock kelas untuk wali kelas biasa; izinkan ?kelas= hanya untuk role multi-kelas
     useEffect(() => {
+        if (!canSelectKelas && userKelas) {
+            setKelas(userKelas)
+            return
+        }
         if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search)
             const qKelas = params.get("kelas")
@@ -52,9 +59,6 @@ export default function SiswaPage() {
                 setKelas(Number(qKelas))
                 return
             }
-        }
-        if (!canSelectKelas && userKelas) {
-            setKelas(userKelas)
         }
     }, [canSelectKelas, userKelas])
 
@@ -87,12 +91,20 @@ export default function SiswaPage() {
         fetchSiswa()
     }, [fetchSiswa])
 
-    const handleDelete = async (id: string) => {
+    const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+
+    const handleDelete = (id: string) => {
         if (!isAdmin) {
             toast.error("Hanya admin yang bisa menghapus siswa")
             return
         }
-        if (!confirm("Hapus data siswa ini?")) return
+        setPendingDeleteId(id)
+    }
+
+    const executeDelete = async () => {
+        if (!pendingDeleteId) return
+        const id = pendingDeleteId
+        setPendingDeleteId(null)
         try {
             const res = await fetch(`/api/siswa/${id}`, { method: "DELETE" })
             if (!res.ok) {
@@ -101,12 +113,12 @@ export default function SiswaPage() {
             }
             toast.success("Data siswa berhasil dihapus")
             fetchSiswa()
-        } catch (error: any) {
-            toast.error(error.message || "Gagal menghapus siswa")
+        } catch (error: unknown) {
+            toast.error(error instanceof Error ? error.message : "Gagal menghapus siswa")
         }
     }
 
-    const handleExport = () => {
+    const handleExport = async () => {
         const dataToExport = siswa.filter(s => {
             if (!searchQuery) return true
             return s.nama.toLowerCase().includes(searchQuery.toLowerCase()) || s.nis.includes(searchQuery)
@@ -128,11 +140,12 @@ export default function SiswaPage() {
                 "Nama Ortu": s.namaOrtu || "-",
                 "No HP": s.noHp || "-",
             }))
-            const ws = XLSX.utils.json_to_sheet(data)
-            const wb = XLSX.utils.book_new()
-            XLSX.utils.book_append_sheet(wb, ws, "Data Alumni")
             const fileSuffix = alumniTahunFilter === "all" ? "Semua_Tahun" : alumniTahunFilter.replace("/", "-")
-            XLSX.writeFile(wb, `Data_Alumni_${fileSuffix}.xlsx`)
+            await exportJsonToExcel({
+                rows: data,
+                sheetName: "Data Alumni",
+                fileName: `Data_Alumni_${fileSuffix}.xlsx`,
+            })
             toast.success("Data alumni berhasil diexport!")
         } else {
             const data = dataToExport.map((s, i) => ({
@@ -144,16 +157,16 @@ export default function SiswaPage() {
                 "Nama Ortu": s.namaOrtu || "-",
                 "No HP": s.noHp || "-",
             }))
-            const ws = XLSX.utils.json_to_sheet(data)
-            const wb = XLSX.utils.book_new()
-            XLSX.utils.book_append_sheet(wb, ws, "Data Siswa")
-            XLSX.writeFile(wb, `Data_Siswa_Kelas${kelas}.xlsx`)
+            await exportJsonToExcel({
+                rows: data,
+                sheetName: "Data Siswa",
+                fileName: `Data_Siswa_Kelas${kelas}.xlsx`,
+            })
             toast.success("Data siswa aktif berhasil diexport!")
         }
     }
 
-    const downloadTemplate = () => {
-        // Sample data untuk template import dengan kolom Kelas
+    const downloadTemplate = async () => {
         const sampleData = [
             { NIS: "0001", Nama: "Ahmad Zaki", "L/P": "L", Kelas: 1, Alamat: "Jl. Merdeka No. 1", "Nama Ortu": "Budi Santoso", "No HP": "081234567890" },
             { NIS: "0002", Nama: "Siti Aminah", "L/P": "P", Kelas: 1, Alamat: "Jl. Sudirman No. 2", "Nama Ortu": "Ahmad Dahlan", "No HP": "081234567891" },
@@ -168,39 +181,28 @@ export default function SiswaPage() {
             { NIS: "0011", Nama: "Dimas Prasetyo", "L/P": "L", Kelas: 6, Alamat: "Jl. Pemuda No. 11", "Nama Ortu": "Ridwan Kamil", "No HP": "081234567800" },
             { NIS: "0012", Nama: "Ayu Wulandari", "L/P": "P", Kelas: 6, Alamat: "Jl. Pelajar No. 12", "Nama Ortu": "Ganjar Pranowo", "No HP": "081234567801" },
         ]
-        const ws = XLSX.utils.json_to_sheet(sampleData)
-
-        // Set column widths
-        ws['!cols'] = [
-            { wch: 8 },   // NIS
-            { wch: 25 },  // Nama
-            { wch: 5 },   // L/P
-            { wch: 7 },   // Kelas
-            { wch: 30 },  // Alamat
-            { wch: 25 },  // Nama Ortu
-            { wch: 15 },  // No HP
-        ]
-
-        const wb = XLSX.utils.book_new()
-        XLSX.utils.book_append_sheet(wb, ws, "Template Import Siswa")
-        XLSX.writeFile(wb, "Template_Import_Siswa_Semua_Kelas.xlsx")
+        await exportJsonToExcel({
+            rows: sampleData,
+            sheetName: "Template Import Siswa",
+            fileName: "Template_Import_Siswa_Semua_Kelas.xlsx",
+            colWidths: [10, 25, 6, 8, 30, 25, 16],
+        })
         toast.success("Template berhasil didownload!")
     }
 
-    const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (!isAdmin) {
             toast.error("Hanya admin yang bisa import data")
             return
         }
         const file = e.target.files?.[0]
+        // Reset input immediately so re-uploading the same file triggers onChange again
+        e.target.value = ""
         if (!file) return
 
-        const reader = new FileReader()
-        reader.onload = (evt) => {
-            const data = new Uint8Array(evt.target?.result as ArrayBuffer)
-            const workbook = XLSX.read(data, { type: "array" })
-            const sheet = workbook.Sheets[workbook.SheetNames[0]]
-            const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as string[][]
+        try {
+            const arrayBuffer = await file.arrayBuffer()
+            const jsonData = await readExcelRowsFromBuffer(arrayBuffer)
 
             if (jsonData.length < 2) {
                 toast.error("File tidak memiliki data")
@@ -217,10 +219,9 @@ export default function SiswaPage() {
                 alamat: findCol(["alamat"]),
                 ortu: findCol(["ortu", "orang tua", "wali"]),
                 hp: findCol(["hp", "telepon"]),
-                kelas: findCol(["kelas", "class", "tingkat"]),  // Detect class column
+                kelas: findCol(["kelas", "class", "tingkat"]),
             }
 
-            // Check if file has class column for multi-class import
             const hasKelasColumn = colMap.kelas !== -1
 
             if (colMap.nis === -1 || colMap.nama === -1) {
@@ -237,10 +238,9 @@ export default function SiswaPage() {
                 if (jk.includes("LAKI")) jk = "L"
                 if (jk.includes("PEREMPUAN")) jk = "P"
 
-                // Get kelas value if column exists
-                let studentKelas = kelas  // Default to currently selected class
+                let studentKelas = kelas
                 if (hasKelasColumn) {
-                    const kelasVal = parseInt(String(row[colMap.kelas] || ""))
+                    const kelasVal = parseInt(String(row[colMap.kelas] || ""), 10)
                     if (kelasVal >= 1 && kelasVal <= 6) {
                         studentKelas = kelasVal
                     }
@@ -254,18 +254,26 @@ export default function SiswaPage() {
                     alamat: colMap.alamat !== -1 ? String(row[colMap.alamat] || "") : "",
                     namaOrtu: colMap.ortu !== -1 ? String(row[colMap.ortu] || "") : "",
                     noHp: colMap.hp !== -1 ? String(row[colMap.hp] || "") : "",
-                    kelas: studentKelas,  // Include class for each student
+                    kelas: studentKelas,
                 })
             }
 
             setImportData(imported)
-            setImportAllClasses(hasKelasColumn)  // Set multi-class mode if kelas column exists
+            setImportAllClasses(hasKelasColumn)
+            setConfirmReplaceImport(false)
             setShowImportModal(true)
+        } catch {
+            toast.error("Gagal membaca file Excel. Pastikan format file .xlsx valid.")
         }
-        reader.readAsArrayBuffer(file)
     }
 
+    const [confirmReplaceImport, setConfirmReplaceImport] = useState(false)
+
     const handleImport = async (replace: boolean) => {
+        if (replace && !confirmReplaceImport) {
+            setConfirmReplaceImport(true)
+            return
+        }
         try {
             const res = await fetch("/api/siswa/import", {
                 method: "POST",
@@ -276,6 +284,7 @@ export default function SiswaPage() {
             if (res.ok) {
                 toast.success(result.message)
                 setShowImportModal(false)
+                setConfirmReplaceImport(false)
                 setImportData([])
                 fetchSiswa()
             } else {
@@ -330,7 +339,7 @@ export default function SiswaPage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)] flex items-center gap-2">
-                        <span>{showAlumni ? "🎓 Direktori Alumni SDN 2 Nangerang" : `Data Siswa Kelas ${kelas}`}</span>
+                        <span>{showAlumni ? `🎓 Direktori Alumni ${schoolSettings.namaSekolah}` : `Data Siswa Kelas ${kelas}`}</span>
                         {isSupervisor && !showAlumni && (
                             <span className="px-2 py-0.5 rounded text-xs bg-purple-100 text-purple-700 font-semibold border border-purple-200">
                                 Mode Supervisi
@@ -475,7 +484,7 @@ export default function SiswaPage() {
                                         )}
                                         {canEditSiswa && (
                                             <td className="px-4 py-3 text-right">
-                                                <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                <div className="flex justify-end gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
                                                     {!showAlumni && (
                                                         <button
                                                             onClick={() => { setEditingSiswa(s); setShowModal(true) }}
@@ -570,16 +579,35 @@ export default function SiswaPage() {
                                 </tbody>
                             </table>
                         </div>
+                        {confirmReplaceImport && (
+                            <div className="px-4 py-3 bg-amber-50 border-t border-amber-200 text-xs text-amber-900">
+                                <strong>Konfirmasi Sinkronisasi Penuh:</strong> Siswa aktif {importAllClasses ? "di semua kelas" : `di Kelas ${kelas}`} yang NIS-nya tidak ada di file Excel akan <strong>dinonaktifkan</strong> (histori absensi &amp; nilai tetap tersimpan aman). Klik tombol merah sekali lagi untuk melanjutkan.
+                            </div>
+                        )}
                         <div className="p-4 border-t border-[var(--border)] flex justify-end gap-3 bg-[var(--accents-1)]">
-                            <button onClick={() => setShowImportModal(false)} className="px-4 py-2 text-sm font-medium text-[var(--accents-6)] hover:text-black">Batal</button>
-                            <button onClick={() => handleImport(false)} className="px-4 py-2 bg-black text-white rounded-md text-sm font-medium hover:bg-gray-800">Tambahkan</button>
+                            <button onClick={() => { setShowImportModal(false); setConfirmReplaceImport(false) }} className="px-4 py-2 text-sm font-medium text-[var(--accents-6)] hover:text-black">Batal</button>
+                            <button onClick={() => { setConfirmReplaceImport(false); handleImport(false) }} className="px-4 py-2 bg-black text-white rounded-md text-sm font-medium hover:bg-gray-800">Tambahkan</button>
                             <button onClick={() => handleImport(true)} className="px-4 py-2 bg-red-600 text-white rounded-md text-sm font-medium hover:bg-red-700">
-                                {importAllClasses ? "Ganti Semua Kelas" : "Ganti Semua"}
+                                {confirmReplaceImport
+                                    ? "Ya, Sinkronkan & Nonaktifkan Sisa"
+                                    : importAllClasses
+                                        ? "Sinkronkan Semua Kelas"
+                                        : "Sinkronkan Kelas Ini"}
                             </button>
                         </div>
                     </div>
                 </div>
             )}
+
+            <ConfirmDialog
+                open={pendingDeleteId !== null}
+                title="Hapus Data Siswa"
+                message="Hapus data siswa ini secara permanen? Riwayat absensi dan nilai siswa ini akan ikut terhapus."
+                confirmLabel="Hapus Siswa"
+                variant="danger"
+                onConfirm={executeDelete}
+                onCancel={() => setPendingDeleteId(null)}
+            />
         </div>
     )
 }

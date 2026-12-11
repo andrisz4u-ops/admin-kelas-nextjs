@@ -154,114 +154,124 @@ export const siswaService = {
         })
     },
 
-    // Proses Kenaikan Kelas & Riwayat Kelas Snapshot
+    // Proses Kenaikan Kelas & Riwayat Kelas Snapshot (idempotent + bulk optimized)
     async prosesKenaikanKelas(tahunAjaranBaru: string, userId?: string) {
-        const settings = await prisma.schoolSettings.findFirst()
-        const tahunAjaranSekarang = settings?.tahunAjaran || getDefaultAcademicYear()
+        const cleanTargetYear = String(tahunAjaranBaru || "").trim()
+        if (!/^\d{4}\/\d{4}$/.test(cleanTargetYear)) {
+            throw new Error("Format tahun ajaran baru harus YYYY/YYYY (contoh: 2026/2027).")
+        }
 
-        return prisma.$transaction(async (tx) => {
-            const countsBefore = await tx.siswa.groupBy({
-                by: ["kelas"],
-                where: { status: "aktif" },
-                _count: { id: true },
-                orderBy: { kelas: "asc" },
-            })
-            const perKelasBefore: Record<number, number> = {}
-            for (const c of countsBefore) {
-                perKelasBefore[c.kelas] = c._count.id
-            }
+        return prisma.$transaction(
+            async (tx) => {
+                // Read schoolSettings inside transaction to avoid race condition
+                const settings = await tx.schoolSettings.findFirst()
+                const tahunAjaranSekarang = settings?.tahunAjaran || getDefaultAcademicYear()
 
-            // 1. Snapshot RiwayatKelas sebelum kenaikan
-            const currentActiveStudents = await tx.siswa.findMany({
-                where: { status: "aktif" },
-                select: { id: true, kelas: true },
-            })
-            for (const s of currentActiveStudents) {
-                await tx.riwayatKelas.upsert({
-                    where: {
-                        siswaId_tahunAjaran: {
+                if (cleanTargetYear === tahunAjaranSekarang) {
+                    throw new Error(
+                        `Tahun ajaran baru (${cleanTargetYear}) sama dengan tahun ajaran aktif saat ini. Kenaikan kelas dibatalkan untuk mencegah duplikasi.`
+                    )
+                }
+
+                // Idempotency guard: prevent double promotion into an academic year that already has snapshots
+                const existingTargetHistory = await tx.riwayatKelas.count({
+                    where: { tahunAjaran: cleanTargetYear },
+                })
+                if (existingTargetHistory > 0) {
+                    throw new Error(
+                        `Kenaikan kelas ke tahun ajaran ${cleanTargetYear} sudah pernah diproses (${existingTargetHistory} catatan riwayat ditemukan).`
+                    )
+                }
+
+                const countsBefore = await tx.siswa.groupBy({
+                    by: ["kelas"],
+                    where: { status: "aktif" },
+                    _count: { id: true },
+                    orderBy: { kelas: "asc" },
+                })
+                const perKelasBefore: Record<number, number> = {}
+                for (const c of countsBefore) {
+                    perKelasBefore[c.kelas] = c._count.id
+                }
+
+                // 1. Bulk snapshot RiwayatKelas sebelum kenaikan (status tetap "aktif" untuk histori tahun tsb)
+                const currentActiveStudents = await tx.siswa.findMany({
+                    where: { status: "aktif" },
+                    select: { id: true, kelas: true },
+                })
+                if (currentActiveStudents.length > 0) {
+                    await tx.riwayatKelas.createMany({
+                        data: currentActiveStudents.map((s) => ({
                             siswaId: s.id,
                             tahunAjaran: tahunAjaranSekarang,
-                        },
-                    },
-                    update: {
-                        kelas: s.kelas,
-                        status: s.kelas === 6 ? "alumni" : "aktif",
-                    },
-                    create: {
-                        siswaId: s.id,
-                        tahunAjaran: tahunAjaranSekarang,
-                        kelas: s.kelas,
-                        status: s.kelas === 6 ? "alumni" : "aktif",
-                    },
-                })
-            }
+                            kelas: s.kelas,
+                            status: s.kelas === 6 ? "alumni" : "aktif",
+                        })),
+                        skipDuplicates: true,
+                    })
+                }
 
-            // 2. Arsipkan siswa kelas 6 menjadi alumni
-            const alumni = await tx.siswa.updateMany({
-                where: { kelas: 6, status: "aktif" },
-                data: {
-                    status: "alumni",
-                    kelas: 0,
-                    tahunLulus: tahunAjaranSekarang,
-                },
-            })
-
-            // 3. Naikkan kelas 5 -> 6, 4 -> 5, 3 -> 4, 2 -> 3, 1 -> 2
-            await tx.siswa.updateMany({ where: { kelas: 5, status: "aktif" }, data: { kelas: 6 } })
-            await tx.siswa.updateMany({ where: { kelas: 4, status: "aktif" }, data: { kelas: 5 } })
-            await tx.siswa.updateMany({ where: { kelas: 3, status: "aktif" }, data: { kelas: 4 } })
-            await tx.siswa.updateMany({ where: { kelas: 2, status: "aktif" }, data: { kelas: 3 } })
-            await tx.siswa.updateMany({ where: { kelas: 1, status: "aktif" }, data: { kelas: 2 } })
-
-            // 4. Catat RiwayatKelas untuk tahun ajaran baru
-            const newlyPromotedStudents = await tx.siswa.findMany({
-                where: { status: "aktif" },
-                select: { id: true, kelas: true },
-            })
-            for (const s of newlyPromotedStudents) {
-                await tx.riwayatKelas.upsert({
-                    where: {
-                        siswaId_tahunAjaran: {
-                            siswaId: s.id,
-                            tahunAjaran: tahunAjaranBaru,
-                        },
-                    },
-                    update: { kelas: s.kelas, status: "aktif" },
-                    create: {
-                        siswaId: s.id,
-                        tahunAjaran: tahunAjaranBaru,
-                        kelas: s.kelas,
-                        status: "aktif",
-                    },
-                })
-            }
-
-            // 5. Update tahun ajaran di master setting dan reset semester ke 1 (Ganjil)
-            await tx.schoolSettings.upsert({
-                where: { id: "main" },
-                update: { tahunAjaran: tahunAjaranBaru, semesterAktif: 1 },
-                create: { id: "main", tahunAjaran: tahunAjaranBaru, semesterAktif: 1 },
-            })
-
-            // 6. Catat ActivityLog
-            if (userId) {
-                await tx.activityLog.create({
+                // 2. Arsipkan siswa kelas 6 menjadi alumni
+                const alumni = await tx.siswa.updateMany({
+                    where: { kelas: 6, status: "aktif" },
                     data: {
-                        userId,
-                        action: "KENAIKAN_KELAS",
-                        details: `Proses kenaikan kelas ${tahunAjaranSekarang} → ${tahunAjaranBaru}. ${alumni.count} siswa diarsipkan ke alumni.`,
-                        metadata: JSON.stringify({ perKelasBefore, tahunAjaranSekarang, tahunAjaranBaru }),
+                        status: "alumni",
+                        kelas: 0,
+                        tahunLulus: tahunAjaranSekarang,
                     },
                 })
-            }
 
-            return {
-                alumni: alumni.count,
-                perKelasBefore,
-                tahunAjaranSebelumnya: tahunAjaranSekarang,
-                tahunAjaranBaru,
-            }
-        })
+                // 3. Naikkan kelas 5 -> 6, 4 -> 5, 3 -> 4, 2 -> 3, 1 -> 2
+                await tx.siswa.updateMany({ where: { kelas: 5, status: "aktif" }, data: { kelas: 6 } })
+                await tx.siswa.updateMany({ where: { kelas: 4, status: "aktif" }, data: { kelas: 5 } })
+                await tx.siswa.updateMany({ where: { kelas: 3, status: "aktif" }, data: { kelas: 4 } })
+                await tx.siswa.updateMany({ where: { kelas: 2, status: "aktif" }, data: { kelas: 3 } })
+                await tx.siswa.updateMany({ where: { kelas: 1, status: "aktif" }, data: { kelas: 2 } })
+
+                // 4. Bulk catat RiwayatKelas untuk tahun ajaran baru
+                const newlyPromotedStudents = await tx.siswa.findMany({
+                    where: { status: "aktif" },
+                    select: { id: true, kelas: true },
+                })
+                if (newlyPromotedStudents.length > 0) {
+                    await tx.riwayatKelas.createMany({
+                        data: newlyPromotedStudents.map((s) => ({
+                            siswaId: s.id,
+                            tahunAjaran: cleanTargetYear,
+                            kelas: s.kelas,
+                            status: "aktif",
+                        })),
+                        skipDuplicates: true,
+                    })
+                }
+
+                // 5. Update tahun ajaran di master setting dan reset semester ke 1 (Ganjil)
+                await tx.schoolSettings.upsert({
+                    where: { id: "main" },
+                    update: { tahunAjaran: cleanTargetYear, semesterAktif: 1 },
+                    create: { id: "main", tahunAjaran: cleanTargetYear, semesterAktif: 1 },
+                })
+
+                // 6. Catat ActivityLog
+                if (userId) {
+                    await tx.activityLog.create({
+                        data: {
+                            userId,
+                            action: "KENAIKAN_KELAS",
+                            details: `Proses kenaikan kelas ${tahunAjaranSekarang} → ${cleanTargetYear}. ${alumni.count} siswa diarsipkan ke alumni.`,
+                            metadata: JSON.stringify({ perKelasBefore, tahunAjaranSekarang, tahunAjaranBaru: cleanTargetYear }),
+                        },
+                    })
+                }
+
+                return {
+                    alumni: alumni.count,
+                    perKelasBefore,
+                    tahunAjaranSebelumnya: tahunAjaranSekarang,
+                    tahunAjaranBaru: cleanTargetYear,
+                }
+            },
+            { timeout: 20000 }
+        )
     },
 }

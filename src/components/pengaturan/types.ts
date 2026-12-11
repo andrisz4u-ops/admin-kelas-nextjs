@@ -1,9 +1,13 @@
 export interface SchoolSettings {
     namaSekolah: string
+    alamatSekolah?: string
+    kabupaten?: string
+    kecamatan?: string
     kepalaSekolah: string
     nipKepsek: string
     tahunAjaran: string
     semesterAktif: number
+    kkm?: number
 }
 
 export interface MyAccount {

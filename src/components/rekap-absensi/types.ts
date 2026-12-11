@@ -22,6 +22,7 @@ export interface RekapMeta {
     semester?: number
     year: number
     kelas: number
+    tahunAjaran?: string
 }
 
 export const MONTH_NAMES = [

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
+import { Prisma } from "@prisma/client"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 
@@ -7,18 +8,23 @@ import { authOptions } from "@/lib/auth"
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const searchParams = request.nextUrl.searchParams
-        const limit = parseInt(searchParams.get("limit") || "50")
-        const page = parseInt(searchParams.get("page") || "1")
+        const rawLimit = parseInt(searchParams.get("limit") || "50", 10)
+        const rawPage = parseInt(searchParams.get("page") || "1", 10)
+        const limit = Number.isNaN(rawLimit) ? 50 : Math.min(100, Math.max(1, rawLimit))
+        const page = Number.isNaN(rawPage) ? 1 : Math.max(1, rawPage)
         const userId = searchParams.get("userId")
         const action = searchParams.get("action")
         const search = searchParams.get("search") || searchParams.get("q")
 
-        const where: any = {}
+        const where: Prisma.ActivityLogWhereInput = {}
         if (userId) where.userId = userId
         if (action) where.action = action
         if (search) {
@@ -59,23 +65,32 @@ export async function GET(request: NextRequest) {
     }
 }
 
-// POST - Create new activity log entry (for internal use)
+// POST - Create new activity log entry (admin only)
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
         if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+        }
 
         const { action, details, metadata } = await request.json()
+        if (typeof action !== "string" || !/^[A-Z0-9_]{2,40}$/.test(action.trim())) {
+            return NextResponse.json({ error: "Format action tidak valid" }, { status: 400 })
+        }
+
+        const safeDetails = typeof details === "string" ? details.slice(0, 500) : ""
+        const safeMetadata = metadata ? JSON.stringify(metadata).slice(0, 2000) : null
 
         const log = await prisma.activityLog.create({
             data: {
                 userId: session.user.id,
-                action,
-                details: details || "",
-                metadata: metadata ? JSON.stringify(metadata) : null,
-                ipAddress: request.headers.get("x-forwarded-for") || request.headers.get("x-real-ip") || "unknown"
+                action: action.trim(),
+                details: safeDetails,
+                metadata: safeMetadata,
+                ipAddress: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown"
             }
         })
 
@@ -90,12 +105,18 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!session) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const searchParams = request.nextUrl.searchParams
-        const daysOld = parseInt(searchParams.get("daysOld") || "30")
+        const daysOld = parseInt(searchParams.get("daysOld") || "30", 10)
+        if (Number.isNaN(daysOld) || daysOld < 1) {
+            return NextResponse.json({ error: "Parameter daysOld minimal 1 hari" }, { status: 400 })
+        }
 
         const cutoffDate = new Date()
         cutoffDate.setDate(cutoffDate.getDate() - daysOld)

@@ -8,13 +8,16 @@ import { exportRekapToExcel } from "@/components/rekap-absensi/exportExcel"
 import { RekapFilterBar } from "@/components/rekap-absensi/RekapFilterBar"
 import { RekapTable } from "@/components/rekap-absensi/RekapTable"
 import { RekapInfoCard } from "@/components/rekap-absensi/RekapInfoCard"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 export default function RekapAbsensiPage() {
     const { data: session } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
     const isPengawas = session?.user?.role === "pengawas"
     const isKepsek = session?.user?.role === "kepsek"
-    const canSelectKelas = isAdmin || isPengawas || isKepsek
+    const isGuruMapel = session?.user?.role === "guru_mapel"
+    const canSelectKelas = isAdmin || isPengawas || isKepsek || isGuruMapel
     const userKelas = session?.user?.kelas
 
     const [recap, setRecap] = useState<RekapSiswa[]>([])
@@ -38,6 +41,10 @@ export default function RekapAbsensiPage() {
     }, [])
 
     useEffect(() => {
+        if (!canSelectKelas && userKelas) {
+            setKelas(userKelas)
+            return
+        }
         if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search)
             const qKelas = params.get("kelas")
@@ -45,9 +52,6 @@ export default function RekapAbsensiPage() {
                 setKelas(Number(qKelas))
                 return
             }
-        }
-        if (!canSelectKelas && userKelas) {
-            setKelas(userKelas)
         }
     }, [canSelectKelas, userKelas])
 
@@ -96,7 +100,7 @@ export default function RekapAbsensiPage() {
                 <div>
                     <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">Rekapitulasi Kehadiran</h1>
                     <p className="text-sm text-[var(--accents-5)] mt-1">
-                        Berdasarkan Kalender Pendidikan Kab. Purwakarta (Tahun Ajaran {tahunAjaran})
+                        Berdasarkan Kalender Pendidikan Kab. {schoolSettings.kabupaten || "Purwakarta"} (Tahun Ajaran {tahunAjaran})
                     </p>
                 </div>
                 <RekapFilterBar

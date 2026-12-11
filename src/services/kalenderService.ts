@@ -1,23 +1,20 @@
 import { prisma } from "@/lib/prisma"
 import { getAcademicYearOptions, getDefaultAcademicYear } from "@/lib/academicYear"
+import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
 
-// Helper: format Date to "YYYY-MM-DD"
-function formatDateStr(date: Date): string {
-    const y = date.getUTCFullYear()
-    const m = String(date.getUTCMonth() + 1).padStart(2, "0")
-    const d = String(date.getUTCDate()).padStart(2, "0")
-    return `${y}-${m}-${d}`
-}
+const MAX_RANGE_DAYS = 400
 
-// Helper: expand date range into array of "YYYY-MM-DD"
+// Helper: expand date range into array of "YYYY-MM-DD" (Pure UTC with bounded guard)
 function expandDateRange(start: Date, end: Date | null): string[] {
     const dates: string[] = []
-    const cur = new Date(start)
-    const stop = end ? new Date(end) : new Date(start)
+    const cur = parseToUTCMidnight(start)
+    const stop = end ? parseToUTCMidnight(end) : cur
 
-    while (cur <= stop) {
-        dates.push(formatDateStr(cur))
+    let guard = 0
+    while (cur <= stop && guard < MAX_RANGE_DAYS) {
+        dates.push(formatUTCDateString(cur))
         cur.setUTCDate(cur.getUTCDate() + 1)
+        guard++
     }
     return dates
 }
@@ -81,13 +78,16 @@ export const kalenderService = {
         semester?: number | null
         deskripsi?: string | null
     }) {
-        const startDate = new Date(data.tanggalMulai)
-        const endDate = data.tanggalSelesai ? new Date(data.tanggalSelesai) : null
+        const startDate = parseToUTCMidnight(data.tanggalMulai)
+        const endDate = data.tanggalSelesai ? parseToUTCMidnight(data.tanggalSelesai) : null
+        if (endDate && endDate < startDate) {
+            throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.")
+        }
 
         return prisma.kalenderEvent.create({
             data: {
                 tahunAjaran: data.tahunAjaran,
-                judul: data.judul,
+                judul: data.judul.trim(),
                 tanggalMulai: startDate,
                 tanggalSelesai: endDate,
                 tipe: data.tipe || "event",
@@ -108,13 +108,16 @@ export const kalenderService = {
         semester?: number | null
         deskripsi?: string | null
     }) {
-        const startDate = new Date(data.tanggalMulai)
-        const endDate = data.tanggalSelesai ? new Date(data.tanggalSelesai) : null
+        const startDate = parseToUTCMidnight(data.tanggalMulai)
+        const endDate = data.tanggalSelesai ? parseToUTCMidnight(data.tanggalSelesai) : null
+        if (endDate && endDate < startDate) {
+            throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.")
+        }
 
         return prisma.kalenderEvent.update({
             where: { id },
             data: {
-                judul: data.judul,
+                judul: data.judul.trim(),
                 tanggalMulai: startDate,
                 tanggalSelesai: endDate,
                 tipe: data.tipe || "event",
@@ -138,76 +141,97 @@ export const kalenderService = {
         semester2Mulai: string | Date
         semester2Selesai: string | Date
     }) {
+        const s1Mulai = parseToUTCMidnight(data.semester1Mulai)
+        const s1Selesai = parseToUTCMidnight(data.semester1Selesai)
+        const s2Mulai = parseToUTCMidnight(data.semester2Mulai)
+        const s2Selesai = parseToUTCMidnight(data.semester2Selesai)
+
+        if (s1Selesai < s1Mulai || s2Selesai < s2Mulai) {
+            throw new Error("Tanggal selesai semester tidak boleh lebih awal dari tanggal mulai.")
+        }
+
         return prisma.kalenderConfig.upsert({
             where: { tahunAjaran: data.tahunAjaran },
             update: {
-                semester1Mulai: new Date(data.semester1Mulai),
-                semester1Selesai: new Date(data.semester1Selesai),
-                semester2Mulai: new Date(data.semester2Mulai),
-                semester2Selesai: new Date(data.semester2Selesai),
+                semester1Mulai: s1Mulai,
+                semester1Selesai: s1Selesai,
+                semester2Mulai: s2Mulai,
+                semester2Selesai: s2Selesai,
             },
             create: {
                 tahunAjaran: data.tahunAjaran,
-                semester1Mulai: new Date(data.semester1Mulai),
-                semester1Selesai: new Date(data.semester1Selesai),
-                semester2Mulai: new Date(data.semester2Mulai),
-                semester2Selesai: new Date(data.semester2Selesai),
+                semester1Mulai: s1Mulai,
+                semester1Selesai: s1Selesai,
+                semester2Mulai: s2Mulai,
+                semester2Selesai: s2Selesai,
             },
         })
     },
 
-    // Salin seluruh kalender ke tahun ajaran baru (+1 tahun shift)
+    // Salin seluruh kalender ke tahun ajaran baru dalam 1 transaksi atomik (+anti-duplikasi)
     async copyKalenderToNewYear(sourceTahunAjaran: string, targetTahunAjaran: string, shiftYears = 1) {
-        const [sourceConfig, sourceEvents] = await Promise.all([
+        if (sourceTahunAjaran === targetTahunAjaran) {
+            throw new Error("Tahun ajaran asal dan tujuan tidak boleh sama.")
+        }
+        const safeShift = Number.isInteger(shiftYears) && Math.abs(shiftYears) <= 10 ? shiftYears : 1
+
+        const [sourceConfig, sourceEvents, existingTargetEvents] = await Promise.all([
             prisma.kalenderConfig.findUnique({ where: { tahunAjaran: sourceTahunAjaran } }),
             prisma.kalenderEvent.findMany({ where: { tahunAjaran: sourceTahunAjaran } }),
+            prisma.kalenderEvent.count({ where: { tahunAjaran: targetTahunAjaran } }),
         ])
 
         if (!sourceConfig && sourceEvents.length === 0) {
             throw new Error(`Tidak ada data kalender ditemukan untuk tahun ajaran ${sourceTahunAjaran}`)
         }
-
-        const shiftDate = (d: Date): Date => {
-            const copy = new Date(d)
-            copy.setFullYear(copy.getFullYear() + shiftYears)
-            return copy
+        if (existingTargetEvents > 0) {
+            throw new Error(
+                `Tahun ajaran ${targetTahunAjaran} sudah memiliki ${existingTargetEvents} agenda. Hapus terlebih dahulu jika ingin menyalin ulang.`
+            )
         }
 
-        if (sourceConfig) {
-            await prisma.kalenderConfig.upsert({
-                where: { tahunAjaran: targetTahunAjaran },
-                update: {
-                    semester1Mulai: shiftDate(sourceConfig.semester1Mulai),
-                    semester1Selesai: shiftDate(sourceConfig.semester1Selesai),
-                    semester2Mulai: shiftDate(sourceConfig.semester2Mulai),
-                    semester2Selesai: shiftDate(sourceConfig.semester2Selesai),
-                },
-                create: {
-                    tahunAjaran: targetTahunAjaran,
-                    semester1Mulai: shiftDate(sourceConfig.semester1Mulai),
-                    semester1Selesai: shiftDate(sourceConfig.semester1Selesai),
-                    semester2Mulai: shiftDate(sourceConfig.semester2Mulai),
-                    semester2Selesai: shiftDate(sourceConfig.semester2Selesai),
-                },
-            })
+        const shiftDateUTC = (d: Date): Date => {
+            const base = parseToUTCMidnight(d)
+            return new Date(Date.UTC(base.getUTCFullYear() + safeShift, base.getUTCMonth(), base.getUTCDate(), 0, 0, 0, 0))
         }
 
-        let copiedCount = 0
-        for (const ev of sourceEvents) {
-            await prisma.kalenderEvent.create({
-                data: {
-                    tahunAjaran: targetTahunAjaran,
-                    judul: ev.judul,
-                    tanggalMulai: shiftDate(ev.tanggalMulai),
-                    tanggalSelesai: ev.tanggalSelesai ? shiftDate(ev.tanggalSelesai) : null,
-                    tipe: ev.tipe,
-                    isLibur: ev.isLibur,
-                    semester: ev.semester,
-                    deskripsi: ev.deskripsi,
-                },
-            })
-            copiedCount++
-        }
+        const copiedCount = await prisma.$transaction(async (tx) => {
+            if (sourceConfig) {
+                await tx.kalenderConfig.upsert({
+                    where: { tahunAjaran: targetTahunAjaran },
+                    update: {
+                        semester1Mulai: shiftDateUTC(sourceConfig.semester1Mulai),
+                        semester1Selesai: shiftDateUTC(sourceConfig.semester1Selesai),
+                        semester2Mulai: shiftDateUTC(sourceConfig.semester2Mulai),
+                        semester2Selesai: shiftDateUTC(sourceConfig.semester2Selesai),
+                    },
+                    create: {
+                        tahunAjaran: targetTahunAjaran,
+                        semester1Mulai: shiftDateUTC(sourceConfig.semester1Mulai),
+                        semester1Selesai: shiftDateUTC(sourceConfig.semester1Selesai),
+                        semester2Mulai: shiftDateUTC(sourceConfig.semester2Mulai),
+                        semester2Selesai: shiftDateUTC(sourceConfig.semester2Selesai),
+                    },
+                })
+            }
+
+            if (sourceEvents.length > 0) {
+                const created = await tx.kalenderEvent.createMany({
+                    data: sourceEvents.map((ev) => ({
+                        tahunAjaran: targetTahunAjaran,
+                        judul: ev.judul,
+                        tanggalMulai: shiftDateUTC(ev.tanggalMulai),
+                        tanggalSelesai: ev.tanggalSelesai ? shiftDateUTC(ev.tanggalSelesai) : null,
+                        tipe: ev.tipe,
+                        isLibur: ev.isLibur,
+                        semester: ev.semester,
+                        deskripsi: ev.deskripsi,
+                    })),
+                })
+                return created.count
+            }
+            return 0
+        })
 
         return {
             copiedCount,

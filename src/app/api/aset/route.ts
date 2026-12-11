@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { Prisma } from "@prisma/client"
 
 // GET - List aset with optional search & pagination
 export async function GET(request: Request) {
@@ -19,7 +20,7 @@ export async function GET(request: Request) {
         const pageParam = searchParams.get("page")
         const limitParam = searchParams.get("limit")
 
-        const where: any = {}
+        const where: Prisma.AsetWhereInput = {}
         if (kategori && kategori !== "all") where.kategori = kategori
         if (kib && kib !== "all") where.kib = kib
         if (kondisi && kondisi !== "all") where.kondisi = kondisi

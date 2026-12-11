@@ -229,8 +229,20 @@ export default function ManajemenAkunPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ accounts: specialAccounts }),
             })
-            if (res.ok) toast.success("Akun berhasil disimpan!")
-            else toast.error("Gagal menyimpan")
+            if (res.ok) {
+                toast.success("Akun berhasil disimpan!")
+                // Refetch so newly created accounts immediately receive their DB IDs
+                const refreshRes = await fetch("/api/settings/special-accounts")
+                if (refreshRes.ok) {
+                    const refreshed = await refreshRes.json()
+                    if (Array.isArray(refreshed)) {
+                        setSpecialAccounts(refreshed.map((a: SpecialAccount) => ({ ...a, password: "" })))
+                    }
+                }
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan")
+            }
         } catch {
             toast.error("Terjadi kesalahan")
         } finally {

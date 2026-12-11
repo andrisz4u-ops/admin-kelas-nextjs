@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useState, useEffect } from "react"
 import toast from "react-hot-toast"
 import { KenaikanPreview, SchoolSettings } from "./types"
 import { Chevron } from "./SharedUI"
@@ -25,6 +25,13 @@ export function KenaikanKelasSection({
     const [showModal, setShowModal] = useState(false)
     const [tahunAjaranBaru, setTahunAjaranBaru] = useState("")
     const [processing, setProcessing] = useState(false)
+
+    // Sync tahunAjaranBaru automatically when preview arrives asynchronously
+    useEffect(() => {
+        if (showModal && !tahunAjaranBaru && kenaikanPreview?.tahunAjaranBaru) {
+            setTahunAjaranBaru(kenaikanPreview.tahunAjaranBaru)
+        }
+    }, [showModal, tahunAjaranBaru, kenaikanPreview])
 
     const handleOpenModal = () => {
         if (!kenaikanPreview) {

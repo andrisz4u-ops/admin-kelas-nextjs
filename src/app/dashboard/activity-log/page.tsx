@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react"
 import { useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import toast from "react-hot-toast"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 
 interface ActivityLog {
     id: string
@@ -48,6 +49,7 @@ export default function ActivityLogPage() {
     const [loading, setLoading] = useState(true)
     const [page, setPage] = useState(1)
     const [filterAction, setFilterAction] = useState("")
+    const [showClearMenu, setShowClearMenu] = useState(false)
 
     useEffect(() => {
         if (session && !isAdmin) {
@@ -79,8 +81,16 @@ export default function ActivityLogPage() {
         if (isAdmin) fetchLogs()
     }, [isAdmin, fetchLogs])
 
-    const handleClearOldLogs = async (days: number) => {
-        if (!confirm(`Hapus semua log yang lebih dari ${days} hari?\n\nAksi ini tidak dapat dibatalkan.`)) return
+    const [pendingClearDays, setPendingClearDays] = useState<number | null>(null)
+
+    const handleClearOldLogs = (days: number) => {
+        setPendingClearDays(days)
+    }
+
+    const executeClearOldLogs = async () => {
+        if (!pendingClearDays) return
+        const days = pendingClearDays
+        setPendingClearDays(null)
 
         try {
             const res = await fetch(`/api/activity-log?daysOld=${days}`, { method: "DELETE" })
@@ -135,6 +145,7 @@ export default function ActivityLogPage() {
                 </div>
                 <div className="flex items-center gap-2">
                     <select
+                        aria-label="Filter jenis aksi log"
                         value={filterAction}
                         onChange={(e) => { setFilterAction(e.target.value); setPage(1) }}
                         className="h-9 px-3 bg-white border border-[var(--border)] rounded-md text-sm outline-none"
@@ -144,30 +155,41 @@ export default function ActivityLogPage() {
                             <option key={key} value={key}>{label}</option>
                         ))}
                     </select>
-                    <div className="relative group">
-                        <button className="h-9 px-3 bg-red-50 border border-red-200 text-red-600 rounded-md text-sm font-medium hover:bg-red-100 transition-colors">
+                    <div className="relative">
+                        <button
+                            type="button"
+                            aria-haspopup="menu"
+                            aria-expanded={showClearMenu}
+                            onClick={() => setShowClearMenu((prev) => !prev)}
+                            className="h-9 px-3 bg-red-50 border border-red-200 text-red-600 rounded-md text-sm font-medium hover:bg-red-100 transition-colors"
+                        >
                             🗑️ Bersihkan
                         </button>
-                        <div className="absolute right-0 top-full mt-1 bg-white border border-[var(--border)] rounded-lg shadow-lg p-2 hidden group-hover:block z-10 min-w-[160px]">
-                            <button
-                                onClick={() => handleClearOldLogs(7)}
-                                className="w-full text-left px-3 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accents-1)] rounded"
-                            >
-                                Hapus &gt; 7 hari
-                            </button>
-                            <button
-                                onClick={() => handleClearOldLogs(30)}
-                                className="w-full text-left px-3 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accents-1)] rounded"
-                            >
-                                Hapus &gt; 30 hari
-                            </button>
-                            <button
-                                onClick={() => handleClearOldLogs(90)}
-                                className="w-full text-left px-3 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accents-1)] rounded"
-                            >
-                                Hapus &gt; 90 hari
-                            </button>
-                        </div>
+                        {showClearMenu && (
+                            <div className="absolute right-0 top-full mt-1 bg-white border border-[var(--border)] rounded-lg shadow-lg p-2 z-10 min-w-[160px]">
+                                <button
+                                    type="button"
+                                    onClick={() => { setShowClearMenu(false); handleClearOldLogs(7) }}
+                                    className="w-full text-left px-3 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accents-1)] rounded"
+                                >
+                                    Hapus &gt; 7 hari
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setShowClearMenu(false); handleClearOldLogs(30) }}
+                                    className="w-full text-left px-3 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accents-1)] rounded"
+                                >
+                                    Hapus &gt; 30 hari
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setShowClearMenu(false); handleClearOldLogs(90) }}
+                                    className="w-full text-left px-3 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accents-1)] rounded"
+                                >
+                                    Hapus &gt; 90 hari
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </div>
             </div>
@@ -256,18 +278,25 @@ export default function ActivityLogPage() {
                         >
                             ← Prev
                         </button>
-                        {Array.from({ length: Math.min(5, pagination.totalPages) }, (_, i) => {
-                            const pageNum = i + 1
-                            return (
-                                <button
-                                    key={pageNum}
-                                    onClick={() => setPage(pageNum)}
-                                    className={`px-3 py-1 text-sm border rounded ${page === pageNum ? 'bg-black text-white border-black' : 'border-[var(--border)] hover:bg-[var(--accents-1)]'}`}
-                                >
-                                    {pageNum}
-                                </button>
-                            )
-                        })}
+                        {(() => {
+                            const maxVisible = 5
+                            const half = Math.floor(maxVisible / 2)
+                            let startPage = Math.max(1, page - half)
+                            const endPage = Math.min(pagination.totalPages, startPage + maxVisible - 1)
+                            startPage = Math.max(1, endPage - maxVisible + 1)
+                            return Array.from({ length: endPage - startPage + 1 }, (_, i) => {
+                                const pageNum = startPage + i
+                                return (
+                                    <button
+                                        key={pageNum}
+                                        onClick={() => setPage(pageNum)}
+                                        className={`px-3 py-1 text-sm border rounded ${page === pageNum ? 'bg-black text-white border-black' : 'border-[var(--border)] hover:bg-[var(--accents-1)]'}`}
+                                    >
+                                        {pageNum}
+                                    </button>
+                                )
+                            })
+                        })()}
                         <button
                             onClick={() => setPage(p => Math.min(pagination.totalPages, p + 1))}
                             disabled={page === pagination.totalPages}
@@ -278,6 +307,15 @@ export default function ActivityLogPage() {
                     </div>
                 )}
             </div>
+            <ConfirmDialog
+                open={pendingClearDays !== null}
+                title="Bersihkan Log Aktivitas"
+                message={`Hapus semua log yang lebih lama dari ${pendingClearDays ?? 30} hari?\n\nAksi ini tidak dapat dibatalkan.`}
+                confirmLabel="Ya, Hapus Log"
+                variant="danger"
+                onConfirm={executeClearOldLogs}
+                onCancel={() => setPendingClearDays(null)}
+            />
         </div>
     )
 }

@@ -2,6 +2,8 @@
 
 import { useSession } from "next-auth/react"
 import { useEffect, useState } from "react"
+import toast from "react-hot-toast"
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
 
 interface Aset {
     id: string
@@ -94,9 +96,11 @@ export default function AsetPage() {
     // Update kategori options when KIB changes
     useEffect(() => {
         const kategoriList = KATEGORI_PER_KIB[formData.kib] || []
-        if (!kategoriList.includes(formData.kategori)) {
-            setFormData(prev => ({ ...prev, kategori: kategoriList[0] || "" }))
-        }
+        setFormData((prev) =>
+            kategoriList.includes(prev.kategori)
+                ? prev
+                : { ...prev, kategori: kategoriList[0] || "" }
+        )
     }, [formData.kib])
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -120,25 +124,32 @@ export default function AsetPage() {
         }
 
         try {
-            if (editingAset) {
-                await fetch(`/api/aset/${editingAset.id}`, {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload)
-                })
-            } else {
-                await fetch("/api/aset", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload)
-                })
+            const res = editingAset
+                ? await fetch(`/api/aset/${editingAset.id}`, {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(payload)
+                  })
+                : await fetch("/api/aset", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(payload)
+                  })
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan aset")
+                return
             }
+
+            toast.success(editingAset ? "Aset berhasil diperbarui" : "Aset berhasil ditambahkan")
             setShowModal(false)
             setEditingAset(null)
             resetForm()
             fetchAset()
         } catch (error) {
             console.error("Error saving aset:", error)
+            toast.error("Terjadi kesalahan saat menyimpan aset")
         } finally {
             setSaving(false)
         }
@@ -164,13 +175,28 @@ export default function AsetPage() {
         setShowModal(true)
     }
 
-    const handleDelete = async (id: string) => {
-        if (!confirm("Yakin ingin menghapus aset ini?")) return
+    const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+
+    const handleDelete = (id: string) => {
+        setPendingDeleteId(id)
+    }
+
+    const executeDelete = async () => {
+        if (!pendingDeleteId) return
+        const id = pendingDeleteId
+        setPendingDeleteId(null)
         try {
-            await fetch(`/api/aset/${id}`, { method: "DELETE" })
-            fetchAset()
+            const res = await fetch(`/api/aset/${id}`, { method: "DELETE" })
+            if (res.ok) {
+                toast.success("Aset berhasil dihapus")
+                fetchAset()
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menghapus aset")
+            }
         } catch (error) {
             console.error("Error deleting aset:", error)
+            toast.error("Gagal menghapus aset")
         }
     }
 
@@ -205,10 +231,13 @@ export default function AsetPage() {
                 a.click()
                 window.URL.revokeObjectURL(url)
                 document.body.removeChild(a)
+                toast.success("Data aset berhasil diexport")
+            } else {
+                toast.error("Gagal export data")
             }
         } catch (error) {
             console.error("Error exporting:", error)
-            alert("Gagal export data")
+            toast.error("Gagal export data")
         }
     }
 
@@ -226,14 +255,14 @@ export default function AsetPage() {
             })
             const data = await res.json()
             if (res.ok) {
-                alert(data.message || `Berhasil import ${data.imported} aset`)
+                toast.success(data.message || `Berhasil import ${data.imported} aset`)
                 fetchAset()
             } else {
-                alert(data.error || "Gagal import data")
+                toast.error(data.error || "Gagal import data")
             }
         } catch (error) {
             console.error("Error importing:", error)
-            alert("Gagal import data")
+            toast.error("Gagal import data")
         }
         e.target.value = ""
     }
@@ -254,10 +283,6 @@ export default function AsetPage() {
 
     // Statistics
     const totalNilai = asetList.reduce((acc, a) => acc + (a.hargaPerolehan * a.jumlah), 0)
-    const totalByKib = KIB_OPTIONS.reduce((acc, kib) => {
-        acc[kib.value] = asetList.filter(a => a.kib === kib.value).reduce((sum, a) => sum + (a.hargaPerolehan * a.jumlah), 0)
-        return acc
-    }, {} as Record<string, number>)
 
     const kondisiColor = (kondisi: string) => {
         switch (kondisi) {
@@ -636,6 +661,15 @@ export default function AsetPage() {
                     </div>
                 </div>
             )}
+            <ConfirmDialog
+                open={pendingDeleteId !== null}
+                title="Hapus Data Aset"
+                message="Yakin ingin menghapus data aset ini? Tindakan ini tidak dapat dibatalkan."
+                confirmLabel="Hapus Aset"
+                variant="danger"
+                onConfirm={executeDelete}
+                onCancel={() => setPendingDeleteId(null)}
+            />
         </div>
     )
 }

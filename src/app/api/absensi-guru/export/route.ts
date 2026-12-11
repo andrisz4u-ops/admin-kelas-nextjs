@@ -4,6 +4,8 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getCalendar } from "@/lib/schoolCalendar"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
+import { sanitizeFilename } from "@/lib/security"
 import ExcelJS from "exceljs"
 import fs from "fs"
 import path from "path"
@@ -44,54 +46,41 @@ export async function POST(request: NextRequest) {
         const staticCalendar = getCalendar(currentTahunAjaran)
         staticCalendar.holidays.forEach(h => holidaySet.add(h))
         dbHolidayEvents.forEach(ev => {
-            const cur = new Date(ev.tanggalMulai)
-            const stop = ev.tanggalSelesai ? new Date(ev.tanggalSelesai) : new Date(ev.tanggalMulai)
-            while (cur <= stop) {
-                const y = cur.getFullYear()
-                const m = String(cur.getMonth() + 1).padStart(2, '0')
-                const d = String(cur.getDate()).padStart(2, '0')
-                holidaySet.add(`${y}-${m}-${d}`)
-                cur.setDate(cur.getDate() + 1)
+            const cur = parseToUTCMidnight(ev.tanggalMulai)
+            const stop = ev.tanggalSelesai ? parseToUTCMidnight(ev.tanggalSelesai) : cur
+            let guard = 0
+            while (cur <= stop && guard < 400) {
+                holidaySet.add(formatUTCDateString(cur))
+                cur.setUTCDate(cur.getUTCDate() + 1)
+                guard++
             }
         })
 
         const kepsekUser = teachersRaw.find(t => t.role === "kepsek")
         const kepsekName = schoolSettings?.kepalaSekolah || kepsekUser?.name || "Kepala Sekolah"
         const kepsekNip = schoolSettings?.nipKepsek || kepsekUser?.nip || "-"
+        const schoolName = schoolSettings?.namaSekolah || "SDN 2 Nangerang"
+        const schoolAddress = schoolSettings?.alamatSekolah || "Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174"
+        const schoolKabupaten = (schoolSettings?.kabupaten || "Purwakarta").toUpperCase()
+        const schoolKecamatan = schoolSettings?.kecamatan || "Wanayasa"
 
-        // 2. Sort Logic (Kepala Sekolah selalu nomor 1 di atas secara dinamis)
-        const PRIORITY_NAMES = [
-            "Kuraesin",
-            "Kurnia",
-            "Endang",
-            "Niken",
-            "Ade",
-            "Andris",
-            "Yani",
-            "Cecep",
-            "Holid",
-            "Sarah"
-        ];
-
+        // 2. Sort Logic dinamis: Kepala Sekolah -> Wali Kelas (Kelas 1..6) -> Guru Mapel -> lainnya (alfabetis)
         const teachers = teachersRaw.sort((a, b) => {
-            // Kepala Sekolah selalu di urutan paling atas tanpa bergantung pada nama orang
             const isKepsekA = a.role === "kepsek" || (schoolSettings?.kepalaSekolah && a.name.toLowerCase().includes(schoolSettings.kepalaSekolah.toLowerCase()))
             const isKepsekB = b.role === "kepsek" || (schoolSettings?.kepalaSekolah && b.name.toLowerCase().includes(schoolSettings.kepalaSekolah.toLowerCase()))
             if (isKepsekA && !isKepsekB) return -1
             if (!isKepsekA && isKepsekB) return 1
 
-            const getIndex = (name: string) => {
-                return PRIORITY_NAMES.findIndex(p =>
-                    name.toLowerCase().includes(p.toLowerCase()) ||
-                    p.toLowerCase().includes(name.toLowerCase())
-                );
-            };
-            const indexA = getIndex(a.name);
-            const indexB = getIndex(b.name);
-            if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-            if (indexA !== -1) return -1;
-            if (indexB !== -1) return 1;
-            return a.name.localeCompare(b.name);
+            const roleRank = (role: string) => (role === "guru" ? 1 : role === "guru_mapel" ? 2 : 3)
+            const rankDiff = roleRank(a.role) - roleRank(b.role)
+            if (rankDiff !== 0) return rankDiff
+
+            if (a.role === "guru" && b.role === "guru") {
+                const kelasDiff = (a.kelas ?? 99) - (b.kelas ?? 99)
+                if (kelasDiff !== 0) return kelasDiff
+            }
+
+            return a.name.localeCompare(b.name, "id")
         })
 
         const getNipLabel = (t: { name: string, role: string, kelas: number | null, nip?: string | null }) => {
@@ -165,12 +154,12 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Helper to Create Daily Sheet
-        const createDailySheet = (dateObj: Date, attendanceData: any[]) => {
+        // Helper to Create Daily Sheet (Pure UTC Date to avoid WIB/UTC 1-day shift)
+        const createDailySheet = (dateObj: Date, attendanceMap: Map<string, { waktuDatang: string | null; ttdDatang: string | null; waktuPulang: string | null; ttdPulang: string | null }>) => {
             const formattedDate = dateObj.toLocaleDateString("id-ID", {
-                weekday: "long", day: "numeric", month: "long", year: "numeric"
+                weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC"
             })
-            const sheetName = dateObj.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "2-digit" })
+            const sheetName = dateObj.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" })
 
             const worksheet = workbook.addWorksheet(sheetName, {
                 pageSetup: {
@@ -201,10 +190,10 @@ export async function POST(request: NextRequest) {
 
             // Title Rows
             const titles = [
-                "PEMERINTAH KABUPATEN PURWAKARTA",
+                `PEMERINTAH KABUPATEN ${schoolKabupaten}`,
                 "DINAS PENDIDIKAN",
-                "SD NEGERI 2 NANGERANG",
-                "Alamat: Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174",
+                schoolName.toUpperCase(),
+                `Alamat: ${schoolAddress}`,
                 "",
                 "DAFTAR HADIR GURU",
                 `Tanggal: ${formattedDate}`,
@@ -249,12 +238,9 @@ export async function POST(request: NextRequest) {
             })
 
             // Data Rows
+            const dateStr = formatUTCDateString(dateObj)
             teachers.forEach((teacher, idx) => {
-                const dateStr = dateObj.toISOString().split("T")[0]
-                const att = attendanceData.find(a =>
-                    a.userId === teacher.id &&
-                    a.tanggal.toISOString().split("T")[0] === dateStr
-                )
+                const att = attendanceMap.get(`${teacher.id}_${dateStr}`)
 
                 const row = worksheet.addRow([
                     idx + 1,
@@ -286,8 +272,8 @@ export async function POST(request: NextRequest) {
             worksheet.addRow([])
             worksheet.addRow([])
 
-            const sheetDateStr = dateObj.toLocaleDateString("id-ID", { month: "long", year: "numeric" })
-            const dateRow = worksheet.addRow(["", "", "", "", "", `Wanayasa, ${sheetDateStr}`])
+            const sheetDateStr = dateObj.toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" })
+            const dateRow = worksheet.addRow(["", "", "", "", "", `${schoolKecamatan}, ${sheetDateStr}`])
             worksheet.mergeCells(dateRow.number, 6, dateRow.number, 8)
             dateRow.getCell(6).alignment = { horizontal: 'center' }
             dateRow.getCell(6).font = { name: 'Times New Roman', size: 12 }
@@ -315,51 +301,71 @@ export async function POST(request: NextRequest) {
 
 
         if (type === "daily" && tanggal) {
-            const selectedDate = new Date(tanggal)
-            const year = selectedDate.getFullYear()
-            const month = selectedDate.getMonth()
+            const selectedDate = parseToUTCMidnight(tanggal)
+            const year = selectedDate.getUTCFullYear()
+            const month = selectedDate.getUTCMonth()
 
-            let startDate = new Date(year, month, 1)
+            let startDate = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0))
             // Special Logic for Jan 2026
             if (year === 2026 && month === 0) {
-                startDate = new Date(year, month, 12)
+                startDate = new Date(Date.UTC(year, month, 12, 0, 0, 0, 0))
             }
+            const queryEndDate = new Date(selectedDate.getTime() + 24 * 60 * 60 * 1000 - 1)
 
             const attendance = await prisma.absensiGuru.findMany({
                 where: {
-                    tanggal: { gte: startDate, lte: selectedDate }
+                    tanggal: { gte: startDate, lte: queryEndDate }
+                },
+                select: {
+                    userId: true,
+                    tanggal: true,
+                    waktuDatang: true,
+                    ttdDatang: true,
+                    waktuPulang: true,
+                    ttdPulang: true,
                 }
             })
+
+            const attendanceMap = new Map<string, { waktuDatang: string | null; ttdDatang: string | null; waktuPulang: string | null; ttdPulang: string | null }>()
+            for (const a of attendance) {
+                attendanceMap.set(`${a.userId}_${formatUTCDateString(a.tanggal)}`, a)
+            }
 
             const current = new Date(startDate)
             while (current <= selectedDate) {
-                const day = current.getDay()
-                // Manual date string for holiday check
-                const y = current.getFullYear()
-                const m = String(current.getMonth() + 1).padStart(2, '0')
-                const d = String(current.getDate()).padStart(2, '0')
-                const dateStr = `${y}-${m}-${d}`
-
+                const day = current.getUTCDay()
+                const dateStr = formatUTCDateString(current)
                 const isHoliday = holidaySet.has(dateStr)
 
                 if (day !== 0 && day !== 6 && !isHoliday) { // Skip Sunday & Saturday AND Holidays
-                    createDailySheet(new Date(current), attendance)
+                    createDailySheet(new Date(current), attendanceMap)
                 }
-                current.setDate(current.getDate() + 1)
+                current.setUTCDate(current.getUTCDate() + 1)
             }
 
-            fileName = `absensi-harian-${tanggal}.xlsx`
+            fileName = `${sanitizeFilename(`absensi-harian-${tanggal}`, "absensi-harian")}.xlsx`
 
         } else if (type === "monthly" && bulan) {
-            const [year, month] = bulan.split("-").map(Number)
-            const startDate = new Date(year, month - 1, 1)
-            const endDate = new Date(year, month, 0)
-            const daysInMonth = endDate.getDate()
+            const [year, month] = String(bulan).split("-").map(Number)
+            if (Number.isNaN(year) || Number.isNaN(month) || month < 1 || month > 12) {
+                return NextResponse.json({ error: "Format bulan harus YYYY-MM" }, { status: 400 })
+            }
+            const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0))
+            const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
+            const daysInMonth = endDate.getUTCDate()
 
             const attendance = await prisma.absensiGuru.findMany({
-                where: { tanggal: { gte: startDate, lte: endDate } }
+                where: { tanggal: { gte: startDate, lte: endDate } },
+                select: { userId: true, tanggal: true, ttdDatang: true }
             })
-            const monthName = startDate.toLocaleDateString("id-ID", { month: "long", year: "numeric" })
+            const monthlyAttendanceSet = new Set<string>()
+            for (const a of attendance) {
+                if (a.ttdDatang) {
+                    monthlyAttendanceSet.add(`${a.userId}_${formatUTCDateString(a.tanggal)}`)
+                }
+            }
+            const monthName = startDate.toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" })
+            fileName = `${sanitizeFilename(`absensi-bulanan-${bulan}`, "absensi-bulanan")}.xlsx`
 
             const worksheet = workbook.addWorksheet("Rekap Bulanan", {
                 pageSetup: {
@@ -385,10 +391,10 @@ export async function POST(request: NextRequest) {
 
             // Title Rows
             const titles = [
-                "PEMERINTAH KABUPATEN PURWAKARTA",
+                `PEMERINTAH KABUPATEN ${schoolKabupaten}`,
                 "DINAS PENDIDIKAN",
-                "SD NEGERI 2 NANGERANG",
-                "Alamat: Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174",
+                schoolName.toUpperCase(),
+                `Alamat: ${schoolAddress}`,
                 "",
                 "REKAP KEHADIRAN GURU",
                 `Bulan: ${monthName}`,
@@ -430,8 +436,8 @@ export async function POST(request: NextRequest) {
                     const day = colNumber - 2
                     // Use manual string construction to avoid timezone shifts from toISOString()
                     const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
-                    const dateObj = new Date(year, month - 1, day)
-                    const isWeekend = dateObj.getDay() === 0 || dateObj.getDay() === 6
+                    const dateObj = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0))
+                    const isWeekend = dateObj.getUTCDay() === 0 || dateObj.getUTCDay() === 6
                     isHoliday = isWeekend || holidaySet.has(dateStr)
                 }
 
@@ -463,11 +469,7 @@ export async function POST(request: NextRequest) {
                 let hadirCount = 0
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`
-                    const att = attendance.find(a =>
-                        a.userId === teacher.id &&
-                        a.tanggal.toISOString().split("T")[0] === dateStr
-                    )
-                    if (att?.ttdDatang) {
+                    if (monthlyAttendanceSet.has(`${teacher.id}_${dateStr}`)) {
                         rowVals.push("✓")
                         hadirCount++
                     } else {
@@ -483,10 +485,9 @@ export async function POST(request: NextRequest) {
 
                     if (colNumber > 2 && colNumber <= daysInMonth + 2) {
                         const day = colNumber - 2
-                        // Use manual string construction to avoid timezone shifts from toISOString()
                         const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
-                        const dateObj = new Date(year, month - 1, day)
-                        const isWeekend = dateObj.getDay() === 0 || dateObj.getDay() === 6
+                        const dateObj = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0))
+                        const isWeekend = dateObj.getUTCDay() === 0 || dateObj.getUTCDay() === 6
                         const isHoliday = isWeekend || holidaySet.has(dateStr)
 
                         if (isHoliday) {
@@ -519,15 +520,15 @@ export async function POST(request: NextRequest) {
             const signerEndCol = totalCols - 1
             const signerStartCol = Math.max(1, signerEndCol - signerWidth + 1)
 
-            const footerDateStr = startDate.toLocaleDateString("id-ID", { month: "long", year: "numeric" })
+            const footerDateStr = startDate.toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" })
             const dateRow = worksheet.addRow(new Array(totalCols).fill(""))
-            dateRow.getCell(signerStartCol).value = `Wanayasa, ${footerDateStr}`
+            dateRow.getCell(signerStartCol).value = `${schoolKecamatan}, ${footerDateStr}`
             worksheet.mergeCells(dateRow.number, signerStartCol, dateRow.number, signerEndCol)
             dateRow.getCell(signerStartCol).alignment = { horizontal: 'center' }
             dateRow.getCell(signerStartCol).font = { name: 'Times New Roman', size: 12 }
 
             const titleRow = worksheet.addRow(new Array(totalCols).fill(""))
-            titleRow.getCell(signerStartCol).value = `Kepala SDN 2 Nangerang`
+            titleRow.getCell(signerStartCol).value = `Kepala ${schoolName}`
             worksheet.mergeCells(titleRow.number, signerStartCol, titleRow.number, signerEndCol)
             titleRow.getCell(signerStartCol).alignment = { horizontal: 'center' }
             titleRow.getCell(signerStartCol).font = { name: 'Times New Roman', size: 12 }

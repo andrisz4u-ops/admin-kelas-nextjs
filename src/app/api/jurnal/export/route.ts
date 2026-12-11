@@ -4,6 +4,10 @@ import { isHoliday, isWeekend } from "@/lib/schoolCalendar"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
+import { sanitizeFilename } from "@/lib/security"
+import { formatUTCDateString, getWIBDateString, parseToUTCMidnight } from "@/lib/dateUtils"
+
+export const dynamic = "force-dynamic"
 
 const DAY_NAMES_ID = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"]
 const MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
@@ -25,11 +29,11 @@ const getKelasWord = (num: number) => {
 function getItemYMD(dStr: string): string {
     if (!dStr) return ""
     try {
-        const d = new Date(dStr)
-        const y = d.getFullYear()
-        const m = String(d.getMonth() + 1).padStart(2, "0")
-        const day = String(d.getDate()).padStart(2, "0")
-        return `${y}-${m}-${day}`
+        const directPart = String(dStr).split("T")[0]
+        if (/^\d{4}-\d{2}-\d{2}$/.test(directPart)) {
+            return directPart
+        }
+        return formatUTCDateString(parseToUTCMidnight(dStr))
     } catch {
         return dStr.split("T")[0] || ""
     }
@@ -58,6 +62,22 @@ function parseJamKeOrder(jamKe: string): number {
     return 9999
 }
 
+interface ExportJurnalItem {
+    tanggal: string
+    jamKe: string
+    mapel: string
+    materi: string
+    kelas?: number
+    jmlSakit?: number | null
+    jmlIzin?: number | null
+    jmlAlpha?: number | null
+    jmlHadir?: number | null
+    jmlTdkHadir?: number | null
+    siswaAbsen?: string | null
+    catatan?: string | null
+    paraf?: string | null
+}
+
 interface ExportOptions {
     kelas: number
     isModePAI: boolean
@@ -65,8 +85,8 @@ interface ExportOptions {
     teacherName: string
     schoolName: string
     totalSiswa: number
-    schoolSettings: any
-    waliKelas: any
+    schoolSettings: { kepalaSekolah?: string | null; nipKepsek?: string | null; tahunAjaran?: string | null; kecamatan?: string | null } | null
+    waliKelas: { nama?: string | null; nip?: string | null } | null
 }
 
 // Render 1 Worksheet A4 Landscape Harian yang presisi
@@ -74,7 +94,7 @@ function renderDailyWorksheet(
     wb: ExcelJS.Workbook,
     sheetName: string,
     dateObj: Date,
-    dayItems: any[],
+    dayItems: ExportJurnalItem[],
     options: ExportOptions
 ) {
     const {
@@ -91,7 +111,7 @@ function renderDailyWorksheet(
     const totalCols = isModePAI ? 12 : 11
 
     // Pastikan nama sheet unik dan valid untuk Excel (maks 31 char, tanpa karakter khusus)
-    let sanitizedName = sheetName.replace(/[/\\?*[\]:]/g, " ").trim().substring(0, 31)
+    const sanitizedName = sheetName.replace(/[/\\?*[\]:]/g, " ").trim().substring(0, 31)
     let uniqueSheetName = sanitizedName
     let counter = 1
     while (wb.getWorksheet(uniqueSheetName)) {
@@ -117,12 +137,13 @@ function renderDailyWorksheet(
         }
     })
 
-    // SubHeader Hari & Tanggal Lembar Ini
-    const dayName = DAY_NAMES_ID[dateObj.getDay()] || "Senin"
+    // SubHeader Hari & Tanggal Lembar Ini (Pure UTC)
+    const dayName = DAY_NAMES_ID[dateObj.getUTCDay()] || "Senin"
     const fullDateText = dateObj.toLocaleDateString("id-ID", {
         day: "numeric",
         month: "long",
-        year: "numeric"
+        year: "numeric",
+        timeZone: "UTC",
     })
     const subHeaderText = `HARI / TANGGAL : ${dayName.toUpperCase()}, ${fullDateText.toUpperCase()}`
 
@@ -250,7 +271,7 @@ function renderDailyWorksheet(
     const sortedItems = [...dayItems].sort((a, b) => parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe))
 
     let curRow = 11
-    sortedItems.forEach((item: any, idx: number) => {
+    sortedItems.forEach((item: ExportJurnalItem, idx: number) => {
         const s = item.jmlSakit || 0
         const i = item.jmlIzin || 0
         const a = item.jmlAlpha || 0
@@ -339,7 +360,7 @@ function renderDailyWorksheet(
         const remaining = minRows - sortedItems.length
         for (let e = 0; e < remaining; e++) {
             const row = ws.getRow(curRow)
-            const emptyVals: any[] = [sortedItems.length + e + 1]
+            const emptyVals: Array<string | number> = [sortedItems.length + e + 1]
             for (let c = 2; c <= totalCols; c++) {
                 emptyVals.push("")
             }
@@ -390,7 +411,8 @@ function renderDailyWorksheet(
     const rightEndCol = totalCols
 
     ws.mergeCells(sig1R, rightStartCol, sig1R, rightEndCol)
-    ws.getCell(sig1R, rightStartCol).value = `Wanayasa, ${fullDateText}`
+    const schoolKecamatan = schoolSettings?.kecamatan || "Wanayasa"
+    ws.getCell(sig1R, rightStartCol).value = `${schoolKecamatan}, ${fullDateText}`
     ws.getCell(sig1R, rightStartCol).alignment = { horizontal: "center", vertical: "middle" }
 
     ws.mergeCells(sig2R, rightStartCol, sig2R, rightEndCol)
@@ -452,12 +474,11 @@ function renderDailyWorksheet(
 
 export async function POST(req: NextRequest) {
     try {
-        let session = null
-        try {
-            session = await getServerSession(authOptions)
-        } catch {
-            session = null
+        const session = await getServerSession(authOptions)
+        if (!session) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
+
         const body = await req.json()
         const {
             printItems = [],
@@ -473,6 +494,14 @@ export async function POST(req: NextRequest) {
             schoolSettings = null,
             waliKelas: bodyWaliKelas
         } = body
+
+        // Enforce class isolation for homeroom guru
+        if (session.user.role === "guru" && bodyKelas && session.user.kelas && Number(bodyKelas) !== session.user.kelas) {
+            return NextResponse.json(
+                { error: `Akses ditolak. Anda hanya berhak mengekspor jurnal kelas ${session.user.kelas}.` },
+                { status: 403 }
+            )
+        }
 
         if (!Array.isArray(printItems) || printItems.length === 0) {
             return NextResponse.json({ error: "Tidak ada data untuk diexport" }, { status: 400 })
@@ -527,7 +556,7 @@ export async function POST(req: NextRequest) {
         }
 
         // Kelompokkan data per tanggal YYYY-MM-DD
-        const itemsByDate = new Map<string, any[]>()
+        const itemsByDate = new Map<string, ExportJurnalItem[]>()
         for (const item of printItems) {
             const ymd = getItemYMD(item.tanggal)
             if (!ymd) continue
@@ -546,20 +575,19 @@ export async function POST(req: NextRequest) {
                 targetDates.push(harianDate)
             }
         } else if (printMode === "MINGGUAN") {
-            // Rentang Senin s.d. Jumat pada pekan tanggal terpilih
-            const refDateStr = currentDate || Array.from(itemsByDate.keys())[0] || new Date().toISOString()
-            const [y, m, d] = refDateStr.split("-").map(Number)
-            const dt = new Date(y, m - 1, d)
-            const dayOfWeek = dt.getDay()
+            // Rentang Senin s.d. Jumat pada pekan tanggal terpilih (Pure UTC)
+            const refDateStr = currentDate || Array.from(itemsByDate.keys())[0] || getWIBDateString()
+            const dt = parseToUTCMidnight(refDateStr)
+            const dayOfWeek = dt.getUTCDay()
             const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
-            const mon = new Date(dt)
-            mon.setDate(dt.getDate() + diffToMon)
+            const mon = new Date(dt.getTime())
+            mon.setUTCDate(dt.getUTCDate() + diffToMon)
 
             // Loop 5 hari (Senin s.d. Jumat). Sabtu & Minggu otomatis dikecualikan.
             for (let offset = 0; offset < 5; offset++) {
-                const cur = new Date(mon)
-                cur.setDate(mon.getDate() + offset)
-                const ymd = getItemYMD(cur.toISOString())
+                const cur = new Date(mon.getTime())
+                cur.setUTCDate(mon.getUTCDate() + offset)
+                const ymd = formatUTCDateString(cur)
                 const hasItems = itemsByDate.has(ymd) && itemsByDate.get(ymd)!.length > 0
 
                 // Lewati jika libur nasional/sekolah dan tidak ada catatan KBM
@@ -583,10 +611,9 @@ export async function POST(req: NextRequest) {
             uniqueYMDs.sort()
 
             for (const ymd of uniqueYMDs) {
-                const [y, m, d] = ymd.split("-").map(Number)
-                const dt = new Date(y, m - 1, d)
+                const dt = parseToUTCMidnight(ymd)
 
-                // Skip hari Sabtu & Minggu (libur / "betah di imah")
+                // Skip hari Sabtu & Minggu
                 if (isWeekend(dt)) {
                     continue
                 }
@@ -595,19 +622,19 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // Fallback: Jika targetDates kosong, buat dari tanggal currentDate atau hari ini
+        // Fallback: Jika targetDates kosong, buat dari tanggal currentDate atau hari ini (WIB)
         if (targetDates.length === 0) {
-            const fallbackYMD = currentDate || new Date().toISOString().split("T")[0]
+            const fallbackYMD = currentDate || getWIBDateString()
             targetDates.push(fallbackYMD)
         }
 
-        // Buat 1 Sheet per Hari
+        // Buat 1 Sheet per Hari (Pure UTC)
         for (const ymd of targetDates) {
-            const [y, m, d] = ymd.split("-").map(Number)
-            const dateObj = new Date(y, m - 1, d)
+            const dateObj = parseToUTCMidnight(ymd)
+            const d = dateObj.getUTCDate()
 
             // Format nama sheet: "1 Okt 2026", "2 Okt 2026", "5 Okt 2026"
-            const sheetName = `${d} ${MONTH_NAMES_SHORT[dateObj.getMonth()]} ${dateObj.getFullYear()}`
+            const sheetName = `${d} ${MONTH_NAMES_SHORT[dateObj.getUTCMonth()]} ${dateObj.getUTCFullYear()}`
             const dayItems = itemsByDate.get(ymd) || []
 
             renderDailyWorksheet(wb, sheetName, dateObj, dayItems, options)
@@ -630,10 +657,12 @@ export async function POST(req: NextRequest) {
             fileName = `Agenda_Mengajar_${fileSubject}_${monthLabel}.xlsx`
         }
 
-        return new NextResponse(buffer as any, {
+        const safeFileName = `${sanitizeFilename(fileName.replace(/\.xlsx$/i, ""), "Agenda_Mengajar")}.xlsx`
+
+        return new NextResponse(new Uint8Array(buffer as ArrayBuffer), {
             headers: {
                 "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "Content-Disposition": `attachment; filename="${fileName}"`
+                "Content-Disposition": `attachment; filename="${safeFileName}"`
             }
         })
     } catch (error) {

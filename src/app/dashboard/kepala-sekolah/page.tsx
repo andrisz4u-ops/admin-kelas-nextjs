@@ -150,7 +150,9 @@ export default function PrincipalDashboard() {
                             <div className="flex items-end gap-3 h-48">
                                 {classSummary.map((cls) => {
                                     const total = cls.hadir + cls.sakit + cls.izin + cls.alpha
-                                    const percentage = total > 0 ? Math.round((cls.hadir / cls.totalSiswa) * 100) : 0
+                                    const percentage = total > 0 && cls.totalSiswa > 0
+                                        ? Math.min(100, Math.round((cls.hadir / cls.totalSiswa) * 100))
+                                        : 0
                                     return (
                                         <div key={cls.kelas} className="flex-1 flex flex-col items-center gap-2">
                                             <div className="w-full bg-[var(--accents-2)] rounded-t-lg relative" style={{ height: '140px' }}>

@@ -1,9 +1,19 @@
 "use client"
 
 import { useSession, signOut } from "next-auth/react"
+import { SchoolSettingsProvider, useSchoolSettings } from "@/components/SchoolSettingsProvider"
 import { useRouter, usePathname } from "next/navigation"
 import { useEffect, useState } from "react"
 import Link from "next/link"
+
+function KepsekSchoolBadge() {
+    const { settings } = useSchoolSettings()
+    return (
+        <div className="px-3 py-1 bg-emerald-50 rounded text-xs font-medium text-emerald-700 border border-emerald-200 inline-block">
+            🏫 {settings.namaSekolah}
+        </div>
+    )
+}
 
 // Menu items with role permissions
 // guruOnly: only for guru (wali kelas)
@@ -140,23 +150,23 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const mobileNavItems = [
         {
             label: "Dashboard",
-            href: "/dashboard",
+            href: (isKepsek || isPengawas) ? "/dashboard/kepala-sekolah" : "/dashboard",
             icon: "home",
-            isActive: pathname === "/dashboard",
+            isActive: (isKepsek || isPengawas) ? pathname === "/dashboard/kepala-sekolah" : pathname === "/dashboard",
             isUserAvatar: false
         },
         {
-            label: "Daftar Hadir",
-            href: isAdmin ? "/dashboard/absensi-guru" : (isKepsek || isPengawas ? "/dashboard/kepala-sekolah" : "/dashboard/absensi"),
+            label: (isKepsek || isPengawas) ? "Rekap Hadir" : "Daftar Hadir",
+            href: isAdmin ? "/dashboard/absensi-guru" : (isKepsek || isPengawas ? "/dashboard/rekap-absensi" : "/dashboard/absensi"),
             icon: "clipboard-check",
-            isActive: pathname.startsWith("/dashboard/absensi") || pathname === "/dashboard/absensi-guru" || pathname.startsWith("/dashboard/rekap-absensi"),
+            isActive: pathname === "/dashboard/absensi" || pathname === "/dashboard/absensi-guru" || pathname.startsWith("/dashboard/rekap-absensi"),
             isUserAvatar: false
         },
         {
             label: (isKepsek || isPengawas) ? "Kalender" : "Daftar Nilai",
             href: (isKepsek || isPengawas) ? "/dashboard/kalender" : "/dashboard/nilai",
             icon: (isKepsek || isPengawas) ? "calendar" : "chart-line",
-            isActive: pathname.startsWith("/dashboard/nilai") || pathname.startsWith("/dashboard/rekap-nilai") || pathname.startsWith("/dashboard/analitik-nilai") || ((isKepsek || isPengawas) && pathname === "/dashboard/kalender"),
+            isActive: pathname === "/dashboard/nilai" || pathname.startsWith("/dashboard/rekap-nilai") || pathname.startsWith("/dashboard/analitik-nilai") || ((isKepsek || isPengawas) && pathname === "/dashboard/kalender"),
             isUserAvatar: false
         },
         {
@@ -181,17 +191,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             return nextItems.some(child => shouldShowMenuItem(child))
         }
 
-        // Items with allRoles are visible to everyone
-        if (item.allRoles) return true
-
-        // Admin can see everything except kepsekOnly
-        if (isAdmin) {
-            if (item.kepsekOnly) return false
-            return true
-        }
-
         // Ensure item.href is present for path checks below
         if (!item.href) return false;
+
+        // Check guru_mapel BEFORE allRoles so forbidden items (Perpustakaan, Data Aset) are never shown
+        if (isGuruMapel) {
+            return [
+                "/dashboard",
+                "/dashboard/absensi",
+                "/dashboard/rekap-absensi",
+                "/dashboard/nilai",
+                "/dashboard/rekap-nilai",
+                "/dashboard/jurnal",
+                "/dashboard/jadwal",
+                "/dashboard/kalender",
+                "/dashboard/pengaturan"
+            ].includes(item.href)
+        }
+
+        // Items with allRoles are visible to admin, guru, kepsek, pengawas
+        if (item.allRoles) return true
+
+        // Admin can see all menus (including Monitoring Sekolah which route guard already allows)
+        if (isAdmin) {
+            return true
+        }
 
         // Kepsek and Pengawas can see Academic, Reports, Monitoring, and Facilities
         if (isKepsek || isPengawas) {
@@ -211,19 +235,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 "/dashboard/pengaturan"
             ].includes(item.href)
         }
-        // Guru Mapel can see: absensi, rekap-absensi, nilai, rekap-nilai, jurnal, jadwal, kalender
-        if (isGuruMapel) {
-            return [
-                "/dashboard",
-                "/dashboard/absensi",
-                "/dashboard/rekap-absensi",
-                "/dashboard/nilai",
-                "/dashboard/rekap-nilai",
-                "/dashboard/jurnal",
-                "/dashboard/jadwal",
-                "/dashboard/kalender"
-            ].includes(item.href)
-        }
         // Guru (wali kelas) can see guruOnly and general items, not adminOnly or kepsekOnly
         if (isGuru) {
             if (item.adminOnly) return false
@@ -235,6 +246,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
 
     return (
+        <SchoolSettingsProvider>
         <div className="min-h-screen flex bg-[#f3f4f6]">
             {/* Sidebar - Turbopack Style */}
             <aside className={`fixed inset-y-0 left-0 w-64 bg-white z-[60] border-r border-[#e5e7eb] transition-transform duration-300 ease-in-out lg:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
@@ -246,7 +258,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                             <div>
                                 <h1 className="font-bold text-sm text-gray-900 tracking-tight">Andris4Edu</h1>
                                 <p className="text-[11px] text-gray-500">
-                                    {isKepsek ? "Kepala Sekolah" : isPengawas ? "Pengawas" : isAdmin ? "Admin" : "Wali Kelas"}
+                                    {isKepsek ? "Kepala Sekolah" : isPengawas ? "Pengawas" : isAdmin ? "Admin" : isGuruMapel ? "Guru Mata Pelajaran" : "Wali Kelas"}
                                 </p>
                             </div>
                         </div>
@@ -258,11 +270,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                     Kelas {currentKelas}
                                 </div>
                             )}
-                            {isKepsek && (
-                                <div className="px-3 py-1 bg-emerald-50 rounded text-xs font-medium text-emerald-700 border border-emerald-200 inline-block">
-                                    🏫 SDN 2 Nangerang
-                                </div>
-                            )}
+                            {isKepsek && <KepsekSchoolBadge />}
                             {isPengawas && (
                                 <div className="px-3 py-1 bg-purple-50 rounded text-xs font-medium text-purple-700 border border-purple-200 inline-block">
                                     👁️ Pengawas Sekolah
@@ -287,7 +295,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
                             if (!item.href) return null;
 
-                            const isActive = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href))
+                            const isActive = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(`${item.href}/`))
                             return (
                                 <Link
                                     key={item.href}
@@ -416,6 +424,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 </div>
             </nav>
         </div>
+        </SchoolSettingsProvider>
     )
 }
 

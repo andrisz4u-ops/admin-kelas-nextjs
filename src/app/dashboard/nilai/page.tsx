@@ -5,6 +5,7 @@ import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { getMapelByKelas, isExclusiveMapel, getMapelForGuruMapel } from "@/lib/mapelConfig"
 import { getAcademicYearOptions } from "@/lib/academicYear"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 
 interface Siswa {
     id: string
@@ -17,10 +18,11 @@ interface NilaiData {
 }
 
 const jenisNilaiList = ["UH1", "UH2", "UH3", "UTS", "UAS"]
-const KKM = 70
 
 export default function NilaiPage() {
     const { data: session } = useSession()
+    const { settings: schoolSettings } = useSchoolSettings()
+    const KKM = schoolSettings.kkm || 70
     const isAdmin = session?.user?.role === "admin"
     const isGuruMapel = session?.user?.role === "guru_mapel"
     const isPengawas = session?.user?.role === "pengawas"
@@ -91,13 +93,21 @@ export default function NilaiPage() {
                 fetch(`/api/siswa?kelas=${kelas}`),
                 fetch(`/api/nilai?kelas=${kelas}&mapel=${encodeURIComponent(mapel)}&jenisNilai=${jenisNilai}&semester=${semester}&tahunAjaran=${encodeURIComponent(tahunAjaran)}`)
             ])
+            if (!siswaRes.ok || !nilaiRes.ok) {
+                toast.error("Gagal memuat data nilai")
+                return
+            }
             const siswaData = await siswaRes.json()
             const nilaiData = await nilaiRes.json()
-            setSiswa(siswaData)
-            setNilai(nilaiData.reduce((acc: NilaiData, n: { siswaId: string; nilai: number }) => {
-                acc[n.siswaId] = n.nilai
-                return acc
-            }, {}))
+            setSiswa(Array.isArray(siswaData) ? siswaData : [])
+            setNilai(
+                Array.isArray(nilaiData)
+                    ? nilaiData.reduce((acc: NilaiData, n: { siswaId: string; nilai: number }) => {
+                          acc[n.siswaId] = n.nilai
+                          return acc
+                      }, {})
+                    : {}
+            )
         } catch {
             toast.error("Gagal memuat data")
         } finally {
@@ -111,8 +121,16 @@ export default function NilaiPage() {
 
     const handleNilaiChange = (studentId: string, value: string) => {
         if (isReadOnly) return
-        const num = parseInt(value)
-        if (value === "" || (num >= 0 && num <= 100)) {
+        if (value === "") {
+            setNilai((prev) => {
+                const next = { ...prev }
+                delete next[studentId]
+                return next
+            })
+            return
+        }
+        const num = parseInt(value, 10)
+        if (!Number.isNaN(num) && num >= 0 && num <= 100) {
             setNilai((prev) => ({ ...prev, [studentId]: num }))
         }
     }
@@ -278,7 +296,8 @@ export default function NilaiPage() {
                             ) : (
                                 siswa.map((s, i) => {
                                     const n = nilai[s.id]
-                                    const tuntas = n !== undefined && n >= KKM
+                                    const hasNilai = n !== undefined && !Number.isNaN(n)
+                                    const tuntas = hasNilai && n >= KKM
                                     return (
                                         <tr key={s.id} className="hover:bg-[var(--accents-1)] transition-colors group">
                                             <td className="px-4 py-3 text-[var(--accents-5)]">{i + 1}</td>
@@ -288,7 +307,7 @@ export default function NilaiPage() {
                                                 <input
                                                     type="number"
                                                     min="0" max="100"
-                                                    value={n ?? ""}
+                                                    value={hasNilai ? n : ""}
                                                     disabled={isReadOnly}
                                                     onChange={(e) => handleNilaiChange(s.id, e.target.value)}
                                                     className={`w-20 px-3 py-1.5 rounded text-center font-bold text-sm text-[var(--foreground)] outline-none transition-all placeholder:text-[var(--accents-3)] ${isReadOnly
@@ -299,7 +318,7 @@ export default function NilaiPage() {
                                                 />
                                             </td>
                                             <td className="px-4 py-3 text-center">
-                                                {n !== undefined && (
+                                                {hasNilai && (
                                                     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${tuntas
                                                         ? "bg-green-100 text-green-800 border border-green-200"
                                                         : "bg-red-100 text-red-800 border border-red-200"

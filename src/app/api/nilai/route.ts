@@ -4,8 +4,11 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { nilaiService } from "@/services/nilaiService"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { checkAcademicWriteAccess } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
+
+const VALID_JENIS_NILAI = new Set(["UH1", "UH2", "UH3", "UTS", "UAS"])
 
 // GET nilai for a class, mapel, and jenisNilai
 export async function GET(request: NextRequest) {
@@ -16,11 +19,15 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const kelas = parseInt(searchParams.get("kelas") || "5")
+        const kelas = parseInt(searchParams.get("kelas") || "5", 10)
         const mapel = searchParams.get("mapel")
         const jenisNilai = searchParams.get("jenisNilai")
-        const semester = parseInt(searchParams.get("semester") || "1")
+        const semester = parseInt(searchParams.get("semester") || "1", 10)
         const tahunAjaranParam = searchParams.get("tahunAjaran")
+
+        if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
+            return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+        }
 
         if (!mapel || !jenisNilai) {
             return NextResponse.json({ error: "Mapel and jenisNilai required" }, { status: 400 })
@@ -30,7 +37,7 @@ export async function GET(request: NextRequest) {
             kelas,
             mapel,
             jenisNilai,
-            semester,
+            semester: Number.isNaN(semester) ? 1 : semester,
             tahunAjaranParam,
         })
 
@@ -49,20 +56,17 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
-        const userRole = session.user.role
         const userKelas = session.user.kelas
-
-        // Kepsek & Pengawas bersifat Read-Only untuk nilai
-        if (userRole === "kepsek" || userRole === "pengawas") {
-            return NextResponse.json({ error: "Role Anda hanya memiliki izin baca (view-only)." }, { status: 403 })
-        }
 
         const body = await request.json()
         const { entries, semester, kelas: bodyKelas, tahunAjaran: bodyTahunAjaran } = body
-        const fallbackSemester = semester ? parseInt(String(semester)) : 1
+        const fallbackSemester = semester ? parseInt(String(semester), 10) : 1
 
         if (!Array.isArray(entries) || entries.length === 0) {
             return NextResponse.json({ error: "Entries harus berupa array yang tidak kosong" }, { status: 400 })
+        }
+        if (entries.length > 300) {
+            return NextResponse.json({ error: "Maksimal 300 entri nilai per permintaan" }, { status: 400 })
         }
 
         let defaultTahunAjaran = bodyTahunAjaran
@@ -71,31 +75,77 @@ export async function POST(request: NextRequest) {
             defaultTahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
         }
 
-        const targetKelas = bodyKelas ? parseInt(String(bodyKelas)) : (entries[0]?.kelas ? parseInt(String(entries[0].kelas)) : (userKelas || 1))
+        const targetKelas = bodyKelas
+            ? parseInt(String(bodyKelas), 10)
+            : entries[0]?.kelas
+                ? parseInt(String(entries[0].kelas), 10)
+                : userKelas ?? 0
 
-        // Guru wali kelas hanya boleh mengubah kelas miliknya
-        if (userRole === "guru" && userKelas && targetKelas !== userKelas) {
-            return NextResponse.json({
-                error: `Akses ditolak. Sebagai wali kelas ${userKelas}, Anda tidak berhak mengubah nilai kelas ${targetKelas}.`
-            }, { status: 403 })
+        // Validate & authorize EVERY entry (prevents per-entry kelas override & null mapelDiampu bypass)
+        const kelasToSiswaIds = new Map<number, Set<string>>()
+        for (const entry of entries) {
+            if (!entry?.siswaId || typeof entry.siswaId !== "string") {
+                return NextResponse.json({ error: "Setiap entri wajib memiliki siswaId yang valid" }, { status: 400 })
+            }
+            if (!entry.mapel || typeof entry.mapel !== "string" || !entry.mapel.trim()) {
+                return NextResponse.json({ error: "Setiap entri wajib memiliki mata pelajaran" }, { status: 400 })
+            }
+            if (!VALID_JENIS_NILAI.has(String(entry.jenisNilai))) {
+                return NextResponse.json(
+                    { error: `Jenis nilai tidak valid: '${entry.jenisNilai}'.` },
+                    { status: 400 }
+                )
+            }
+            const parsedNilai = Number(entry.nilai)
+            if (entry.nilai === "" || entry.nilai === null || entry.nilai === undefined || !Number.isFinite(parsedNilai) || parsedNilai < 0 || parsedNilai > 100) {
+                return NextResponse.json(
+                    { error: `Nilai tidak valid (${entry.nilai}). Nilai harus berupa angka 0 sampai 100.` },
+                    { status: 400 }
+                )
+            }
+
+            const entryKelas = entry.kelas ? parseInt(String(entry.kelas), 10) : targetKelas
+            const access = checkAcademicWriteAccess(session.user, entryKelas, entry.mapel)
+            if (!access.allowed) {
+                return NextResponse.json({ error: access.error }, { status: access.status })
+            }
+
+            if (!kelasToSiswaIds.has(entryKelas)) {
+                kelasToSiswaIds.set(entryKelas, new Set())
+            }
+            kelasToSiswaIds.get(entryKelas)!.add(entry.siswaId)
         }
 
-        // Guru Mapel: hanya boleh mengedit mapel yang diampu
-        if (userRole === "guru_mapel" && session.user.mapelDiampu) {
-            const allowedMapels = session.user.mapelDiampu.split(",").map((m: string) => m.trim().toLowerCase())
-            for (const entry of entries) {
-                if (entry.mapel && !allowedMapels.includes(entry.mapel.trim().toLowerCase())) {
-                    return NextResponse.json({
-                        error: `Akses ditolak. Anda tidak berhak mengampu mata pelajaran '${entry.mapel}'.`
-                    }, { status: 403 })
-                }
+        // Verify student membership per target class (supports both active class & historical RiwayatKelas)
+        for (const [kls, idSet] of kelasToSiswaIds.entries()) {
+            const ids = Array.from(idSet)
+            const [activeStudents, historicalStudents] = await Promise.all([
+                prisma.siswa.findMany({
+                    where: { id: { in: ids }, kelas: kls },
+                    select: { id: true },
+                }),
+                prisma.riwayatKelas.findMany({
+                    where: { siswaId: { in: ids }, kelas: kls },
+                    select: { siswaId: true },
+                }),
+            ])
+            const validIds = new Set<string>([
+                ...activeStudents.map((s) => s.id),
+                ...historicalStudents.map((r) => r.siswaId),
+            ])
+            const unauthorized = ids.filter((id) => !validIds.has(id))
+            if (unauthorized.length > 0) {
+                return NextResponse.json(
+                    { error: `Akses ditolak: ditemukan ${unauthorized.length} siswa yang bukan anggota kelas ${kls}.` },
+                    { status: 403 }
+                )
             }
         }
 
         const result = await nilaiService.saveBatchNilai({
             entries,
             targetKelas,
-            semesterFallback: fallbackSemester,
+            semesterFallback: Number.isNaN(fallbackSemester) ? 1 : fallbackSemester,
             defaultTahunAjaran,
             userId: session.user?.id,
         })

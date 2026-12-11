@@ -110,6 +110,9 @@ export default function AnalitikNilaiPage() {
             if (res.ok) {
                 const result = await res.json()
                 setData(result)
+            } else {
+                setData(null)
+                toast.error("Gagal memuat analitik nilai")
             }
         } catch {
             toast.error("Gagal memuat data")
@@ -432,7 +435,7 @@ function StudentDetailView({ detail, gradeTypes }: { detail: StudentDetail; grad
                                                 subj.avg >= 70 ? "bg-gradient-to-t from-amber-500 to-amber-400" :
                                                     "bg-gradient-to-t from-red-500 to-red-400"
                                         }`}
-                                    style={{ height: `${subj.avg}%` }}
+                                    style={{ height: `${Math.min(100, Math.max(0, subj.avg))}%` }}
                                 />
                             </div>
                             <span className="text-xs font-bold text-[var(--foreground)]">{subj.avg}</span>

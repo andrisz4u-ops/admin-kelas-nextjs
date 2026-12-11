@@ -4,10 +4,31 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 
+const DEFAULT_SCHOOL_NAME = "SDN 2 Nangerang"
+const DEFAULT_ALAMAT = "Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174"
+const DEFAULT_KABUPATEN = "Purwakarta"
+const DEFAULT_KECAMATAN = "Wanayasa"
+const DEFAULT_KKM = 70
+
 export async function GET() {
     try {
+        const session = await getServerSession(authOptions)
         const settings = await prisma.schoolSettings.findFirst()
         const defaultYear = getDefaultAcademicYear()
+
+        // Only return PII (kepalaSekolah & nipKepsek) to authenticated users
+        if (!session) {
+            return NextResponse.json({
+                id: settings?.id || "main",
+                namaSekolah: settings?.namaSekolah || DEFAULT_SCHOOL_NAME,
+                alamatSekolah: settings?.alamatSekolah || DEFAULT_ALAMAT,
+                kabupaten: settings?.kabupaten || DEFAULT_KABUPATEN,
+                kecamatan: settings?.kecamatan || DEFAULT_KECAMATAN,
+                tahunAjaran: settings?.tahunAjaran || defaultYear,
+                semesterAktif: settings?.semesterAktif || 1,
+                kkm: settings?.kkm ?? DEFAULT_KKM,
+            })
+        }
 
         let kepsekUser: { name: string; nip: string | null } | null = null
         if (!settings?.kepalaSekolah || !settings?.nipKepsek) {
@@ -19,11 +40,15 @@ export async function GET() {
 
         return NextResponse.json({
             id: settings?.id || "main",
-            namaSekolah: settings?.namaSekolah || "SDN 2 Nangerang",
+            namaSekolah: settings?.namaSekolah || DEFAULT_SCHOOL_NAME,
+            alamatSekolah: settings?.alamatSekolah || DEFAULT_ALAMAT,
+            kabupaten: settings?.kabupaten || DEFAULT_KABUPATEN,
+            kecamatan: settings?.kecamatan || DEFAULT_KECAMATAN,
             kepalaSekolah: settings?.kepalaSekolah || kepsekUser?.name || "",
             nipKepsek: settings?.nipKepsek || kepsekUser?.nip || "",
             tahunAjaran: settings?.tahunAjaran || defaultYear,
-            semesterAktif: settings?.semesterAktif || 1
+            semesterAktif: settings?.semesterAktif || 1,
+            kkm: settings?.kkm ?? DEFAULT_KKM,
         })
     } catch (error) {
         console.error("Error:", error)
@@ -45,13 +70,48 @@ export async function POST(request: Request) {
 
         const body = await request.json()
 
-        const { namaSekolah, kepalaSekolah, nipKepsek, tahunAjaran, semesterAktif } = body
-        const parsedSemester = semesterAktif ? parseInt(String(semesterAktif)) : 1
+        const namaSekolah = typeof body.namaSekolah === "string" ? body.namaSekolah.trim() : ""
+        if (!namaSekolah || namaSekolah.length > 150) {
+            return NextResponse.json({ error: "Nama sekolah wajib diisi (maks 150 karakter)." }, { status: 400 })
+        }
+
+        const tahunAjaran = typeof body.tahunAjaran === "string" ? body.tahunAjaran.trim() : getDefaultAcademicYear()
+        if (!/^\d{4}\/\d{4}$/.test(tahunAjaran)) {
+            return NextResponse.json({ error: "Format tahun ajaran harus TTTT/TTTT (contoh: 2026/2027)." }, { status: 400 })
+        }
+
+        const parsedSemester = body.semesterAktif !== undefined ? parseInt(String(body.semesterAktif), 10) : 1
+        if (parsedSemester !== 1 && parsedSemester !== 2) {
+            return NextResponse.json({ error: "Semester aktif harus 1 atau 2." }, { status: 400 })
+        }
+
+        const parsedKkm = body.kkm !== undefined && body.kkm !== "" ? parseInt(String(body.kkm), 10) : DEFAULT_KKM
+        if (!Number.isInteger(parsedKkm) || parsedKkm < 1 || parsedKkm > 100) {
+            return NextResponse.json({ error: "KKM harus bilangan bulat antara 1 sampai 100." }, { status: 400 })
+        }
+
+        const alamatSekolah = typeof body.alamatSekolah === "string" ? body.alamatSekolah.trim().slice(0, 300) : null
+        const kabupaten = typeof body.kabupaten === "string" ? body.kabupaten.trim().slice(0, 100) : null
+        const kecamatan = typeof body.kecamatan === "string" ? body.kecamatan.trim().slice(0, 100) : null
+        const kepalaSekolah = typeof body.kepalaSekolah === "string" ? body.kepalaSekolah.trim().slice(0, 150) : null
+        const nipKepsek = typeof body.nipKepsek === "string" ? body.nipKepsek.trim().slice(0, 50) : null
+
+        const payload = {
+            namaSekolah,
+            alamatSekolah: alamatSekolah || DEFAULT_ALAMAT,
+            kabupaten: kabupaten || DEFAULT_KABUPATEN,
+            kecamatan: kecamatan || DEFAULT_KECAMATAN,
+            kepalaSekolah,
+            nipKepsek,
+            tahunAjaran,
+            semesterAktif: parsedSemester,
+            kkm: parsedKkm,
+        }
 
         const settings = await prisma.schoolSettings.upsert({
             where: { id: "main" },
-            update: { namaSekolah, kepalaSekolah, nipKepsek, tahunAjaran, semesterAktif: parsedSemester },
-            create: { id: "main", namaSekolah, kepalaSekolah, nipKepsek, tahunAjaran, semesterAktif: parsedSemester },
+            update: payload,
+            create: { id: "main", ...payload },
         })
 
         return NextResponse.json(settings)

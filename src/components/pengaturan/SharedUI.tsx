@@ -23,21 +23,25 @@ export function Field({
     value,
     onChange,
     type = "text",
+    placeholder,
 }: {
     label: string
     value: string
     onChange: (v: string) => void
     type?: string
+    placeholder?: string
 }) {
+    const inputId = React.useId()
     return (
         <div>
-            <label className="block text-sm font-medium text-[var(--foreground)] mb-2">{label}</label>
+            <label htmlFor={inputId} className="block text-sm font-medium text-[var(--foreground)] mb-2">{label}</label>
             <input
+                id={inputId}
                 type={type}
                 value={value || ""}
                 onChange={(e) => onChange(e.target.value)}
                 className="w-full px-4 py-2.5 bg-white border border-[var(--border)] rounded-lg text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black focus:border-black transition-all"
-                placeholder={type === "password" ? "••••••••" : ""}
+                placeholder={placeholder ?? (type === "password" ? "••••••••" : "")}
             />
         </div>
     )
