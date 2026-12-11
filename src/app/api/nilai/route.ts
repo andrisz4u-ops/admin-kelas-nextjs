@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { nilaiService } from "@/services/nilaiService"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
-import { checkAcademicWriteAccess } from "@/lib/security"
+import { checkAcademicWriteAccess, hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -14,7 +14,7 @@ const VALID_JENIS_NILAI = new Set(["UH1", "UH2", "UH3", "UTS", "UAS"])
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
         }
 
-        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+        if (session.user.role === "guru" && (!session.user.kelas || kelas !== session.user.kelas)) {
             return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat nilai kelas Anda sendiri." }, { status: 403 })
         }
 
@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -68,7 +68,10 @@ export async function POST(request: NextRequest) {
 
         const body = await request.json()
         const { entries, semester, kelas: bodyKelas, tahunAjaran: bodyTahunAjaran } = body
-        const fallbackSemester = semester ? parseInt(String(semester), 10) : 1
+        const fallbackSemester = semester !== undefined && semester !== null && semester !== "" ? parseInt(String(semester), 10) : 1
+        if (fallbackSemester !== 1 && fallbackSemester !== 2) {
+            return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
+        }
 
         if (!Array.isArray(entries) || entries.length === 0) {
             return NextResponse.json({ error: "Entries harus berupa array yang tidak kosong" }, { status: 400 })
@@ -110,6 +113,12 @@ export async function POST(request: NextRequest) {
                     { error: `Nilai tidak valid (${entry.nilai}). Nilai harus berupa angka 0 sampai 100.` },
                     { status: 400 }
                 )
+            }
+            if (entry.semester !== undefined && entry.semester !== null && entry.semester !== "") {
+                const entrySem = parseInt(String(entry.semester), 10)
+                if (entrySem !== 1 && entrySem !== 2) {
+                    return NextResponse.json({ error: "Semester pada setiap entri harus 1 atau 2" }, { status: 400 })
+                }
             }
 
             const entryKelas = entry.kelas ? parseInt(String(entry.kelas), 10) : targetKelas
@@ -173,7 +182,7 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -181,13 +190,14 @@ export async function DELETE(request: NextRequest) {
         const { siswaIds, kelas, tahunAjaran, semester, mapel, jenisNilai } = body
 
         const targetKelas = parseInt(String(kelas), 10)
-        const targetSemester = parseInt(String(semester || 1), 10)
+        const targetSemester = semester !== undefined && semester !== null && semester !== "" ? parseInt(String(semester), 10) : 1
         if (
             !Array.isArray(siswaIds) ||
             siswaIds.length === 0 ||
             Number.isNaN(targetKelas) ||
             targetKelas < 1 ||
             targetKelas > 6 ||
+            (targetSemester !== 1 && targetSemester !== 2) ||
             !mapel ||
             !VALID_JENIS_NILAI.has(String(jenisNilai))
         ) {

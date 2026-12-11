@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
+import { hasActiveSession } from "@/lib/security"
+import { getDefaultAcademicYear } from "@/lib/academicYear"
 
 export const dynamic = "force-dynamic"
 
@@ -21,7 +23,7 @@ interface RawImportStudent {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -169,6 +171,41 @@ export async function POST(request: NextRequest) {
                             )
                         )
                         updatedCount += chunk.length
+                    }
+                }
+
+                // Keep active-year RiwayatKelas in sync if snapshots exist for the current academic year
+                if (tx.riwayatKelas && tx.schoolSettings) {
+                    const settings = await tx.schoolSettings.findFirst({ select: { tahunAjaran: true } })
+                    const activeYear = settings?.tahunAjaran || getDefaultAcademicYear()
+                    const hasYearSnapshot = await tx.riwayatKelas.count({ where: { tahunAjaran: activeYear } })
+                    if (hasYearSnapshot > 0) {
+                        const syncedStudents = await tx.siswa.findMany({
+                            where: { nis: { in: importedNisList } },
+                            select: { id: true, kelas: true, status: true },
+                        })
+                        for (const st of syncedStudents) {
+                            await tx.riwayatKelas.upsert({
+                                where: { siswaId_tahunAjaran: { siswaId: st.id, tahunAjaran: activeYear } },
+                                update: { kelas: st.kelas, status: st.status },
+                                create: { siswaId: st.id, tahunAjaran: activeYear, kelas: st.kelas, status: st.status },
+                            })
+                        }
+                        if (replace && archivedCount > 0) {
+                            const archivedStudents = await tx.siswa.findMany({
+                                where: { status: "nonaktif", ...(allClasses ? {} : { kelas: defaultKelas }) },
+                                select: { id: true },
+                            })
+                            if (archivedStudents.length > 0) {
+                                await tx.riwayatKelas.updateMany({
+                                    where: {
+                                        tahunAjaran: activeYear,
+                                        siswaId: { in: archivedStudents.map((a) => a.id) },
+                                    },
+                                    data: { status: "nonaktif" },
+                                })
+                            }
+                        }
                     }
                 }
 

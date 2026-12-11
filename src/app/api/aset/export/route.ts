@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
-import { sanitizeExcelCell } from "@/lib/security"
+import { sanitizeExcelCell, hasActiveSession } from "@/lib/security"
 import { formatUTCDateString } from "@/lib/dateUtils"
 
 export const dynamic = 'force-dynamic'
@@ -20,7 +20,7 @@ const KIB_SHEETS = [
 export async function GET() {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (session.user.role === "guru_mapel") {
@@ -39,7 +39,9 @@ export async function GET() {
         const kabupaten = (schoolSettings?.kabupaten || "Purwakarta").toUpperCase()
         const kecamatan = schoolSettings?.kecamatan || "Wanayasa"
         const kepsekName = schoolSettings?.kepalaSekolah || "-"
-        const kepsekNip = schoolSettings?.nipKepsek ? `NIP. ${schoolSettings.nipKepsek}` : "NIP. -"
+        const kepsekNip = schoolSettings?.nipKepsek
+            ? (/^NIP\.?/i.test(schoolSettings.nipKepsek.trim()) ? schoolSettings.nipKepsek.trim() : `NIP. ${schoolSettings.nipKepsek.trim()}`)
+            : "NIP. -"
 
         const workbook = new ExcelJS.Workbook()
 
@@ -139,7 +141,12 @@ export async function GET() {
 
             // Signature block
             ws.addRow([])
-            const todayStr = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })
+            const todayStr = new Date().toLocaleDateString("id-ID", {
+                day: "numeric",
+                month: "long",
+                year: "numeric",
+                timeZone: "Asia/Jakarta",
+            })
             const s1 = ws.addRow(new Array(totalCols).fill(""))
             s1.getCell(11).value = `${kecamatan}, ${todayStr}`
             ws.mergeCells(s1.number, 11, s1.number, 14)

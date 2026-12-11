@@ -169,11 +169,18 @@ export const kalenderService = {
     },
 
     // Salin seluruh kalender ke tahun ajaran baru dalam 1 transaksi atomik (+anti-duplikasi)
-    async copyKalenderToNewYear(sourceTahunAjaran: string, targetTahunAjaran: string, shiftYears = 1) {
+    async copyKalenderToNewYear(sourceTahunAjaran: string, targetTahunAjaran: string, shiftYears?: number) {
         if (sourceTahunAjaran === targetTahunAjaran) {
             throw new Error("Tahun ajaran asal dan tujuan tidak boleh sama.")
         }
-        const safeShift = Number.isInteger(shiftYears) && Math.abs(shiftYears) <= 10 ? shiftYears : 1
+
+        let derivedShift = shiftYears
+        if (derivedShift === undefined || derivedShift === null || !Number.isInteger(derivedShift)) {
+            const srcStart = parseInt(String(sourceTahunAjaran).split("/")[0], 10)
+            const dstStart = parseInt(String(targetTahunAjaran).split("/")[0], 10)
+            derivedShift = !Number.isNaN(srcStart) && !Number.isNaN(dstStart) ? dstStart - srcStart : 1
+        }
+        const safeShift = Number.isInteger(derivedShift) && Math.abs(derivedShift) <= 10 ? derivedShift : 1
 
         const [sourceConfig, sourceEvents, existingTargetEvents] = await Promise.all([
             prisma.kalenderConfig.findUnique({ where: { tahunAjaran: sourceTahunAjaran } }),

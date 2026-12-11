@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { kalenderService } from "@/services/kalenderService"
+import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -9,12 +10,15 @@ export const dynamic = "force-dynamic"
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!hasActiveSession(session)) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
             return NextResponse.json({ error: "Akses ditolak. Hanya admin yang diizinkan." }, { status: 403 })
         }
 
         const body = await request.json()
-        const { sourceTahunAjaran, targetTahunAjaran, shiftYears = 1 } = body
+        const { sourceTahunAjaran, targetTahunAjaran, shiftYears } = body
 
         if (!sourceTahunAjaran || !targetTahunAjaran) {
             return NextResponse.json(
@@ -42,8 +46,17 @@ export async function POST(request: NextRequest) {
             copiedCount: result.copiedCount,
         })
     } catch (error: unknown) {
-        console.error("Error copying kalender:", error)
         const message = error instanceof Error ? error.message : "Gagal menduplikasi kalender akademik"
+        if (message.includes("sudah memiliki")) {
+            return NextResponse.json({ error: message }, { status: 409 })
+        }
+        if (message.includes("Tidak ada data kalender")) {
+            return NextResponse.json({ error: message }, { status: 404 })
+        }
+        if (message.includes("tidak boleh sama")) {
+            return NextResponse.json({ error: message }, { status: 400 })
+        }
+        console.error("Error copying kalender:", error)
         return NextResponse.json(
             { error: message },
             { status: 500 }

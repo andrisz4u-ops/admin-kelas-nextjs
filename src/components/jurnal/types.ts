@@ -105,12 +105,15 @@ export function getTodayYMD(): string {
 
 export function formatDateShort(dateStr: string): string {
     try {
-        const d = new Date(dateStr)
+        const ymd = getItemYMD(dateStr)
+        const parts = ymd.split("-").map(Number)
+        if (parts.length !== 3 || parts.some(Number.isNaN)) return dateStr
+        const d = new Date(parts[0], parts[1] - 1, parts[2])
         const day = DAY_NAMES_ID[d.getDay()]
         const dateNum = d.toLocaleDateString("id-ID", {
             day: "2-digit",
             month: "2-digit",
-            year: "numeric"
+            year: "numeric",
         })
         return `${day}, ${dateNum}`
     } catch {

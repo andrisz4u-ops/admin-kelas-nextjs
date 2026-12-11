@@ -2,12 +2,13 @@ import { NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 
 // PUT - Update buku (admin only)
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -19,23 +20,55 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         const body = await request.json()
         const { judul, penulis, penerbit, tahunTerbit, isbn, kategori, kelas, jumlahCopy, lokasi } = body
 
+        if (!judul || !penulis || !kategori) {
+            return NextResponse.json({ error: "Judul, penulis, dan kategori wajib diisi" }, { status: 400 })
+        }
+
+        let parsedTahun: number | null = null
+        if (tahunTerbit !== undefined && tahunTerbit !== null && String(tahunTerbit).trim() !== "") {
+            const t = parseInt(String(tahunTerbit), 10)
+            if (Number.isNaN(t) || t < 1800 || t > 2100) {
+                return NextResponse.json({ error: "Tahun terbit harus antara 1800 sampai 2100" }, { status: 400 })
+            }
+            parsedTahun = t
+        }
+
+        let parsedKelas: number | null = null
+        if (kelas !== undefined && kelas !== null && String(kelas).trim() !== "") {
+            const k = parseInt(String(kelas), 10)
+            if (Number.isNaN(k) || k < 1 || k > 6) {
+                return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+            }
+            parsedKelas = k
+        }
+
+        const parsedCopy = jumlahCopy !== undefined && jumlahCopy !== null && String(jumlahCopy).trim() !== ""
+            ? parseInt(String(jumlahCopy), 10)
+            : 1
+        if (Number.isNaN(parsedCopy) || parsedCopy < 1) {
+            return NextResponse.json({ error: "Jumlah copy minimal 1" }, { status: 400 })
+        }
+
         const buku = await prisma.buku.update({
             where: { id },
             data: {
-                judul,
-                penulis,
-                penerbit,
-                tahunTerbit,
-                isbn,
-                kategori,
-                kelas,
-                jumlahCopy,
-                lokasi
+                judul: String(judul).trim(),
+                penulis: String(penulis).trim(),
+                penerbit: penerbit ? String(penerbit).trim() : null,
+                tahunTerbit: parsedTahun,
+                isbn: isbn ? String(isbn).trim() : null,
+                kategori: String(kategori).trim(),
+                kelas: parsedKelas,
+                jumlahCopy: parsedCopy,
+                lokasi: lokasi ? String(lokasi).trim() : null
             }
         })
 
         return NextResponse.json(buku)
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Buku tidak ditemukan" }, { status: 404 })
+        }
         console.error("Error updating buku:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
@@ -45,7 +78,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -58,6 +91,9 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 
         return NextResponse.json({ success: true })
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Buku tidak ditemukan" }, { status: 404 })
+        }
         console.error("Error deleting buku:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

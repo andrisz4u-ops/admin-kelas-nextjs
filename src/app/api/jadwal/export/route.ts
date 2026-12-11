@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { sanitizeFilename, sanitizeExcelCell } from "@/lib/security"
+import { sanitizeFilename, sanitizeExcelCell, hasActiveSession } from "@/lib/security"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import ExcelJS from "exceljs"
@@ -9,20 +9,30 @@ export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions)
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!hasActiveSession(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
     const { searchParams } = new URL(request.url)
-    const kelas = searchParams.get("kelas")
-    const semester = searchParams.get("semester") || "1"
+    const kelasParam = searchParams.get("kelas")
+    const semesterParam = searchParams.get("semester") || "1"
 
-    if (!kelas) return NextResponse.json({ error: "Kelas is required" }, { status: 400 })
+    if (!kelasParam) return NextResponse.json({ error: "Kelas is required" }, { status: 400 })
+    const kelasNum = parseInt(kelasParam, 10)
+    const semesterNum = parseInt(semesterParam, 10)
+    if (Number.isNaN(kelasNum) || kelasNum < 1 || kelasNum > 6) {
+        return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+    }
+    if (semesterNum !== 1 && semesterNum !== 2) {
+        return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
+    }
+    const kelas = String(kelasNum)
+    const semester = String(semesterNum)
 
     try {
         const [schedule, schoolSettings] = await Promise.all([
             prisma.jadwalPelajaran.findMany({
                 where: {
-                    kelas: Number(kelas),
-                    semester: Number(semester)
+                    kelas: kelasNum,
+                    semester: semesterNum
                 },
             }),
             prisma.schoolSettings.findFirst(),

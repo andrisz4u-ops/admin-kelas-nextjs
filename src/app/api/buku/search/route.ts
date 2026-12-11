@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { rateLimit } from "@/lib/rateLimit"
+import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
 
@@ -9,7 +10,7 @@ export const dynamic = 'force-dynamic'
 export async function GET(request: Request) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -72,7 +73,11 @@ export async function GET(request: Request) {
                 judul: info.title || "",
                 penulis: info.authors?.join(", ") || "",
                 penerbit: info.publisher || "",
-                tahunTerbit: info.publishedDate ? parseInt(info.publishedDate.substring(0, 4)) : null,
+                tahunTerbit: (() => {
+                    if (!info.publishedDate) return null
+                    const parsed = parseInt(info.publishedDate.substring(0, 4), 10)
+                    return Number.isNaN(parsed) ? null : parsed
+                })(),
                 isbn: isbn13 || isbn10 || "",
                 kategori: info.categories?.[0] || "Pelajaran",
                 thumbnail: info.imageLinks?.thumbnail || null

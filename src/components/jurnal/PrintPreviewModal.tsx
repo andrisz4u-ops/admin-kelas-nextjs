@@ -1,8 +1,9 @@
 "use client"
 
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
+import { Button } from "@/components/ui"
 import {
     Jurnal,
     SchoolSettings,
@@ -44,9 +45,18 @@ export function PrintPreviewModal({
     const [printMode, setPrintMode] = useState<"HARIAN" | "MINGGUAN" | "BULANAN">("HARIAN")
     const [currentDate, setCurrentDate] = useState<string>(initialDate || getTodayYMD())
     const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-        const d = new Date(initialDate ? initialDate + "T00:00:00" : new Date())
-        return d.getMonth().toString()
+        const ymd = initialDate || getTodayYMD()
+        const monthNum = parseInt(ymd.split("-")[1] || "1", 10)
+        return String(Math.max(0, Math.min(11, monthNum - 1)))
     })
+
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") onClose()
+        }
+        window.addEventListener("keydown", handleKeyDown)
+        return () => window.removeEventListener("keydown", handleKeyDown)
+    }, [onClose])
 
     const teacherName = isModePAI
         ? session?.user?.name || "Guru Mata Pelajaran"
@@ -74,13 +84,19 @@ export function PrintPreviewModal({
         const monYMD = formatLocalYMD(mon)
         const friYMD = formatLocalYMD(fri)
         const monText = mon.toLocaleDateString("id-ID", { day: "numeric", month: "long" })
-        const friText = fri.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })
+        const friText = fri.toLocaleDateString("id-ID", {
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+        })
 
         return { monYMD, friYMD, monText, friText }
     }, [currentDate])
 
     const monthLabel =
-        selectedMonth === "ALL" ? "SEMESTER" : MONTH_NAMES[parseInt(selectedMonth, 10)]?.toUpperCase() || "BULANAN"
+        selectedMonth === "ALL"
+            ? "SEMESTER"
+            : MONTH_NAMES[parseInt(selectedMonth, 10)]?.toUpperCase() || "BULANAN"
 
     const printItems = useMemo(() => {
         if (printMode === "HARIAN") {
@@ -94,20 +110,23 @@ export function PrintPreviewModal({
                     return ymd >= weekInfo.monYMD && ymd <= weekInfo.friYMD
                 })
                 .sort((a, b) => {
-                    const diff = new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
-                    if (diff !== 0) return diff
+                    const cmp = getItemYMD(a.tanggal).localeCompare(getItemYMD(b.tanggal))
+                    if (cmp !== 0) return cmp
                     return parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe)
                 })
         } else {
             return allJurnal
                 .filter((item) => {
                     if (selectedMonth === "ALL") return true
-                    const itemDate = new Date(item.tanggal)
-                    return itemDate.getMonth() === parseInt(selectedMonth, 10)
+                    const monthPart = getItemYMD(item.tanggal).split("-")[1]
+                    return (
+                        Boolean(monthPart) &&
+                        parseInt(monthPart, 10) - 1 === parseInt(selectedMonth, 10)
+                    )
                 })
                 .sort((a, b) => {
-                    const diff = new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
-                    if (diff !== 0) return diff
+                    const cmp = getItemYMD(a.tanggal).localeCompare(getItemYMD(b.tanggal))
+                    if (cmp !== 0) return cmp
                     return parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe)
                 })
         }
@@ -202,7 +221,11 @@ export function PrintPreviewModal({
                     ymd: currentDate,
                     dateObj: dt,
                     dayName: DAY_NAMES_ID[dt.getDay()] || "Senin",
-                    fullDateText: dt.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }),
+                    fullDateText: dt.toLocaleDateString("id-ID", {
+                        day: "numeric",
+                        month: "long",
+                        year: "numeric",
+                    }),
                     items: sorted,
                 },
             ]
@@ -229,7 +252,9 @@ export function PrintPreviewModal({
                 const cur = new Date(mon)
                 cur.setDate(mon.getDate() + offset)
                 const ymd = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`
-                const items = (map.get(ymd) || []).sort((a, b) => parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe))
+                const items = (map.get(ymd) || []).sort(
+                    (a, b) => parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe)
+                )
 
                 if (isModePAI && items.length === 0) continue
 
@@ -237,7 +262,11 @@ export function PrintPreviewModal({
                     ymd,
                     dateObj: cur,
                     dayName: DAY_NAMES_ID[cur.getDay()] || "Senin",
-                    fullDateText: cur.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }),
+                    fullDateText: cur.toLocaleDateString("id-ID", {
+                        day: "numeric",
+                        month: "long",
+                        year: "numeric",
+                    }),
                     items,
                 })
             }
@@ -251,12 +280,18 @@ export function PrintPreviewModal({
             const dt = new Date(y, m - 1, d)
             if (dt.getDay() === 0 || dt.getDay() === 6) continue
 
-            const items = (map.get(ymd) || []).sort((a, b) => parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe))
+            const items = (map.get(ymd) || []).sort(
+                (a, b) => parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe)
+            )
             list.push({
                 ymd,
                 dateObj: dt,
                 dayName: DAY_NAMES_ID[dt.getDay()] || "Senin",
-                fullDateText: dt.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }),
+                fullDateText: dt.toLocaleDateString("id-ID", {
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric",
+                }),
                 items,
             })
         }
@@ -265,136 +300,146 @@ export function PrintPreviewModal({
 
     return (
         <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm flex flex-col z-50 p-2 sm:p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible print:block"
+            className="fixed inset-0 bg-slate-900/70 backdrop-blur-[2px] flex flex-col z-50 p-2 sm:p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible print:block"
             role="dialog"
             aria-modal="true"
         >
-            <div className="bg-white rounded-xl shadow-lg border border-[var(--border)] p-4 max-w-5xl w-full mx-auto mb-4 no-print space-y-3">
+            <div className="bg-white rounded-[14px] shadow-[var(--shadow-modal)] border border-[var(--border-subtle)] p-4 max-w-5xl w-full mx-auto mb-4 no-print space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div>
-                        <h2 className="text-base sm:text-lg font-bold text-gray-900 flex items-center gap-2">
-                            <span>🖨️</span> Cetak Agenda Mengajar Guru (Jurnal Harian)
+                        <h2 className="font-display text-base sm:text-lg font-bold text-[var(--ink-primary)]">
+                            Pratinjau & Cetak Agenda Mengajar Guru
                         </h2>
-                        <p className="text-xs text-gray-500 mt-0.5">
-                            Pilih cetak per hari agar pas 1 lembar, atau cetak mingguan/bulanan sesuai kebutuhan dinas
+                        <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+                            Format dinas A4 Landscape — pilih per hari (1 lembar), mingguan, atau bulanan
                         </p>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                        <button
+                        <Button
+                            variant="primary"
+                            size="sm"
                             onClick={handlePrint}
-                            className="h-9 px-4 bg-blue-600 text-white rounded-md text-xs font-semibold hover:bg-blue-700 transition-colors flex items-center gap-2 shadow-sm"
+                            icon={
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                                    <polyline points="6 9 6 2 18 2 18 9" />
+                                    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                                    <rect x="6" y="14" width="12" height="8" />
+                                </svg>
+                            }
                         >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                <polyline points="6 9 6 2 18 2 18 9"></polyline>
-                                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-                                <rect x="6" y="14" width="12" height="8"></rect>
-                            </svg>
-                            Cetak Sekarang / Simpan PDF
-                        </button>
+                            Cetak / Simpan PDF
+                        </Button>
 
-                        <button
+                        <Button
+                            variant="success"
+                            size="sm"
                             onClick={handleExportExcel}
-                            className="h-9 px-3.5 bg-emerald-600 text-white rounded-md text-xs font-semibold hover:bg-emerald-700 transition-colors flex items-center gap-2 shadow-sm"
+                            icon={
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <polyline points="7 10 12 15 17 10" />
+                                    <line x1="12" y1="15" x2="12" y2="3" />
+                                </svg>
+                            }
                         >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                <polyline points="7 10 12 15 17 10"></polyline>
-                                <line x1="12" y1="15" x2="12" y2="3"></line>
-                            </svg>
                             Export Excel
-                        </button>
+                        </Button>
 
-                        <button
-                            onClick={onClose}
-                            className="h-9 px-3.5 bg-gray-100 text-gray-700 rounded-md text-xs font-medium hover:bg-gray-200 transition-colors"
-                        >
-                            ✕ Tutup
-                        </button>
+                        <Button variant="outline" size="sm" onClick={onClose}>
+                            Tutup
+                        </Button>
                     </div>
                 </div>
 
-                <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-100 font-semibold">
+                <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="inline-flex rounded-[10px] border border-[var(--border-strong)] p-0.5 bg-slate-50 font-semibold">
                         <button
                             type="button"
                             onClick={() => setPrintMode("HARIAN")}
-                            className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
-                                printMode === "HARIAN" ? "bg-white text-blue-700 shadow-xs font-bold" : "text-gray-600 hover:text-gray-900"
+                            className={`px-3 py-1.5 rounded-[8px] transition-colors cursor-pointer ${
+                                printMode === "HARIAN"
+                                    ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                    : "text-[var(--ink-secondary)] hover:bg-slate-200/60"
                             }`}
                         >
-                            <span>📄</span>
-                            <span>Cetak Per Hari (1 Lembar)</span>
+                            Per Hari (1 Lembar)
                         </button>
                         <button
                             type="button"
                             onClick={() => setPrintMode("MINGGUAN")}
-                            className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
-                                printMode === "MINGGUAN" ? "bg-white text-blue-700 shadow-xs font-bold" : "text-gray-600 hover:text-gray-900"
+                            className={`px-3 py-1.5 rounded-[8px] transition-colors cursor-pointer ${
+                                printMode === "MINGGUAN"
+                                    ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                    : "text-[var(--ink-secondary)] hover:bg-slate-200/60"
                             }`}
                         >
-                            <span>📅</span>
-                            <span>Cetak Mingguan (Senin-Jumat)</span>
+                            Mingguan (Senin–Jumat)
                         </button>
                         <button
                             type="button"
                             onClick={() => setPrintMode("BULANAN")}
-                            className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
-                                printMode === "BULANAN" ? "bg-white text-blue-700 shadow-xs font-bold" : "text-gray-600 hover:text-gray-900"
+                            className={`px-3 py-1.5 rounded-[8px] transition-colors cursor-pointer ${
+                                printMode === "BULANAN"
+                                    ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                    : "text-[var(--ink-secondary)] hover:bg-slate-200/60"
                             }`}
                         >
-                            <span>📑</span>
-                            <span>Cetak 1 Bulan Penuh</span>
+                            1 Bulan Penuh
                         </button>
                     </div>
 
                     {printMode !== "BULANAN" ? (
-                        <div className="flex items-center gap-1.5 bg-gray-50 p-1 rounded-lg border border-gray-200">
-                            <span className="text-gray-600 font-medium px-1">
+                        <div className="flex items-center gap-1.5 bg-slate-50 p-1 rounded-[10px] border border-[var(--border-subtle)]">
+                            <span className="text-[var(--ink-muted)] font-medium px-1">
                                 {printMode === "MINGGUAN" ? "Pekan:" : "Hari:"}
                             </span>
                             <button
                                 type="button"
                                 aria-label="Sebelumnya"
                                 onClick={() => handleShiftDate(-1)}
-                                className="w-7 h-7 flex items-center justify-center rounded bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 font-bold"
+                                className="w-7 h-7 flex items-center justify-center rounded-[7px] bg-white hover:bg-slate-100 border border-[var(--border-subtle)] text-[var(--ink-secondary)] cursor-pointer"
                             >
-                                ◀
+                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                                </svg>
                             </button>
                             <input
                                 type="date"
                                 value={currentDate}
                                 onChange={(e) => setCurrentDate(e.target.value)}
-                                className="h-7 px-2 bg-white border border-gray-300 rounded font-bold text-gray-900"
+                                className="h-7 px-2 bg-white border border-[var(--border-strong)] rounded-[7px] font-mono font-bold tabular-nums text-[var(--ink-primary)]"
                             />
                             <button
                                 type="button"
                                 aria-label="Berikutnya"
                                 onClick={() => handleShiftDate(1)}
-                                className="w-7 h-7 flex items-center justify-center rounded bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 font-bold"
+                                className="w-7 h-7 flex items-center justify-center rounded-[7px] bg-white hover:bg-slate-100 border border-[var(--border-subtle)] text-[var(--ink-secondary)] cursor-pointer"
                             >
-                                ▶
+                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                                </svg>
                             </button>
-                            <button
-                                type="button"
+                            <Button
+                                variant="secondary"
+                                size="sm"
                                 onClick={() => setCurrentDate(getTodayYMD())}
-                                className="h-7 px-2 rounded bg-blue-50 text-blue-700 border border-blue-200 font-semibold"
                             >
                                 Hari Ini
-                            </button>
+                            </Button>
                         </div>
                     ) : (
                         <div className="flex items-center gap-2">
-                            <span className="text-gray-600 font-medium">Bulan:</span>
+                            <span className="text-[var(--ink-muted)] font-medium">Bulan:</span>
                             <select
                                 value={selectedMonth}
                                 onChange={(e) => setSelectedMonth(e.target.value)}
-                                className="h-8 pl-2 pr-6 bg-white border border-gray-300 rounded text-xs font-bold"
+                                className="input-field !w-auto h-8 text-xs font-semibold cursor-pointer"
                             >
                                 <option value="ALL">Semua Bulan (Semester)</option>
                                 {MONTH_NAMES.map((name, idx) => (
                                     <option key={idx} value={idx.toString()}>
-                                        {name.toUpperCase()}
+                                        {name}
                                     </option>
                                 ))}
                             </select>
@@ -430,7 +475,7 @@ export function PrintPreviewModal({
                 `}</style>
 
                 {dailySections.length === 0 ? (
-                    <div className="bg-white shadow-2xl p-10 max-w-[1100px] w-full text-center text-gray-500 italic rounded-xl border border-gray-200">
+                    <div className="bg-white shadow-xl p-10 max-w-[1100px] w-full text-center text-[var(--ink-muted)] italic rounded-xl border border-[var(--border-subtle)]">
                         Belum ada catatan agenda mengajar pada periode ini.
                     </div>
                 ) : (
@@ -447,7 +492,9 @@ export function PrintPreviewModal({
                                     <h1 className="text-lg sm:text-xl font-bold tracking-wide uppercase">
                                         AGENDA MENGAJAR GURU
                                     </h1>
-                                    <h2 className="text-base sm:text-lg font-bold tracking-wide">(JURNAL HARIAN)</h2>
+                                    <h2 className="text-base sm:text-lg font-bold tracking-wide">
+                                        (JURNAL HARIAN)
+                                    </h2>
                                 </div>
 
                                 <div className="text-xs sm:text-sm mb-4 space-y-1">
@@ -464,32 +511,56 @@ export function PrintPreviewModal({
                                             {isModePAI ? "Mata Pelajaran" : "Kelas"}
                                         </span>
                                         <span>
-                                            : {isModePAI ? subjectName : `${getKelasWord(kelas)} (${toRoman(kelas)})`}
+                                            :{" "}
+                                            {isModePAI
+                                                ? subjectName
+                                                : `${getKelasWord(kelas)} (${toRoman(kelas)})`}
                                         </span>
                                     </div>
                                 </div>
 
                                 <div className="text-xs sm:text-sm font-bold uppercase mb-2">
                                     <span>
-                                        HARI / TANGGAL : {sec.dayName.toUpperCase()}, {sec.fullDateText.toUpperCase()}
+                                        HARI / TANGGAL : {sec.dayName.toUpperCase()},{" "}
+                                        {sec.fullDateText.toUpperCase()}
                                     </span>
                                 </div>
 
                                 <table className="w-full border-collapse border border-black text-xs font-sans">
                                     <thead>
                                         <tr className="bg-[#dae3f3] text-black text-center font-bold">
-                                            <th rowSpan={2} className="border border-black px-2 py-2 w-8">NO</th>
-                                            <th rowSpan={2} className="border border-black px-2 py-2 w-20">JAM PELAJARAN</th>
+                                            <th rowSpan={2} className="border border-black px-2 py-2 w-8">
+                                                NO
+                                            </th>
+                                            <th rowSpan={2} className="border border-black px-2 py-2 w-20">
+                                                JAM PELAJARAN
+                                            </th>
                                             {isModePAI && (
-                                                <th rowSpan={2} className="border border-black px-2 py-2 w-12">KELAS</th>
+                                                <th rowSpan={2} className="border border-black px-2 py-2 w-12">
+                                                    KELAS
+                                                </th>
                                             )}
-                                            <th rowSpan={2} className="border border-black px-2.5 py-2 w-28 text-center">MATA PELAJARAN</th>
-                                            <th rowSpan={2} className="border border-black px-3 py-2 text-center">MATERI AJAR</th>
-                                            <th colSpan={3} className="border border-black px-2 py-1">KEHADIRAN SISWA</th>
-                                            <th rowSpan={2} className="border border-black px-2 py-2 w-14">JML HADIR</th>
-                                            <th rowSpan={2} className="border border-black px-2 py-2 w-14">JML TDK HADIR</th>
-                                            <th rowSpan={2} className="border border-black px-2 py-2 w-44 text-center">KET</th>
-                                            <th rowSpan={2} className="border border-black px-2 py-2 w-12">PARAF</th>
+                                            <th rowSpan={2} className="border border-black px-2.5 py-2 w-28 text-center">
+                                                MATA PELAJARAN
+                                            </th>
+                                            <th rowSpan={2} className="border border-black px-3 py-2 text-center">
+                                                MATERI AJAR
+                                            </th>
+                                            <th colSpan={3} className="border border-black px-2 py-1">
+                                                KEHADIRAN SISWA
+                                            </th>
+                                            <th rowSpan={2} className="border border-black px-2 py-2 w-14">
+                                                JML HADIR
+                                            </th>
+                                            <th rowSpan={2} className="border border-black px-2 py-2 w-14">
+                                                JML TDK HADIR
+                                            </th>
+                                            <th rowSpan={2} className="border border-black px-2 py-2 w-44 text-center">
+                                                KET
+                                            </th>
+                                            <th rowSpan={2} className="border border-black px-2 py-2 w-12">
+                                                PARAF
+                                            </th>
                                         </tr>
                                         <tr className="bg-[#dae3f3] text-black text-center font-bold">
                                             <th className="border border-black px-1.5 py-1 w-7">S</th>
@@ -505,7 +576,9 @@ export function PrintPreviewModal({
                                                         {emptyIdx + 1}
                                                     </td>
                                                     <td className="border border-black px-2 py-2 text-center"></td>
-                                                    {isModePAI && <td className="border border-black px-2 py-2 text-center"></td>}
+                                                    {isModePAI && (
+                                                        <td className="border border-black px-2 py-2 text-center"></td>
+                                                    )}
                                                     <td className="border border-black px-2.5 py-2 text-center"></td>
                                                     <td className="border border-black px-3 py-2"></td>
                                                     <td className="border border-black px-1 py-2 text-center"></td>
@@ -524,17 +597,21 @@ export function PrintPreviewModal({
                                                     const i = item.jmlIzin || 0
                                                     const a = item.jmlAlpha || 0
                                                     const tdkHadir =
-                                                        item.jmlTdkHadir !== undefined && item.jmlTdkHadir !== null
+                                                        item.jmlTdkHadir !== undefined &&
+                                                        item.jmlTdkHadir !== null
                                                             ? item.jmlTdkHadir
                                                             : s + i + a
                                                     const hadir =
-                                                        item.jmlHadir !== undefined && item.jmlHadir !== null
+                                                        item.jmlHadir !== undefined &&
+                                                        item.jmlHadir !== null
                                                             ? item.jmlHadir
                                                             : Math.max(0, totalSiswa - tdkHadir)
 
                                                     return (
                                                         <tr key={item.id} className="align-middle">
-                                                            <td className="border border-black px-2 py-2 text-center">{index + 1}</td>
+                                                            <td className="border border-black px-2 py-2 text-center">
+                                                                {index + 1}
+                                                            </td>
                                                             <td className="border border-black px-2 py-2 text-center font-semibold">
                                                                 {item.jamKe}
                                                             </td>
@@ -546,18 +623,30 @@ export function PrintPreviewModal({
                                                             <td className="border border-black px-2.5 py-2 text-center font-bold text-black leading-tight">
                                                                 {item.mapel}
                                                             </td>
-                                                            <td className="border border-black px-3 py-2 leading-snug">{item.materi}</td>
-                                                            <td className="border border-black px-1 py-2 text-center">{s > 0 ? s : ""}</td>
-                                                            <td className="border border-black px-1 py-2 text-center">{i > 0 ? i : ""}</td>
-                                                            <td className="border border-black px-1 py-2 text-center">{a > 0 ? a : ""}</td>
-                                                            <td className="border border-black px-2 py-2 text-center font-semibold">{hadir}</td>
+                                                            <td className="border border-black px-3 py-2 leading-snug">
+                                                                {item.materi}
+                                                            </td>
+                                                            <td className="border border-black px-1 py-2 text-center">
+                                                                {s > 0 ? s : ""}
+                                                            </td>
+                                                            <td className="border border-black px-1 py-2 text-center">
+                                                                {i > 0 ? i : ""}
+                                                            </td>
+                                                            <td className="border border-black px-1 py-2 text-center">
+                                                                {a > 0 ? a : ""}
+                                                            </td>
+                                                            <td className="border border-black px-2 py-2 text-center font-semibold">
+                                                                {hadir}
+                                                            </td>
                                                             <td className="border border-black px-2 py-2 text-center font-semibold">
                                                                 {tdkHadir > 0 ? tdkHadir : ""}
                                                             </td>
                                                             <td className="border border-black px-2 py-1.5 text-[11px] leading-tight">
                                                                 {item.siswaAbsen ? (
                                                                     <div>
-                                                                        <div className="font-medium">{item.siswaAbsen}</div>
+                                                                        <div className="font-medium">
+                                                                            {item.siswaAbsen}
+                                                                        </div>
                                                                         {item.catatan && (
                                                                             <div className="text-[9.5px] text-gray-600 italic mt-0.5">
                                                                                 * {item.catatan}
@@ -565,9 +654,13 @@ export function PrintPreviewModal({
                                                                         )}
                                                                     </div>
                                                                 ) : item.catatan ? (
-                                                                    <div className="text-[10px] text-gray-700 italic">* {item.catatan}</div>
+                                                                    <div className="text-[10px] text-gray-700 italic">
+                                                                        * {item.catatan}
+                                                                    </div>
                                                                 ) : (
-                                                                    <div className="text-center text-gray-400">-</div>
+                                                                    <div className="text-center text-gray-400">
+                                                                        -
+                                                                    </div>
                                                                 )}
                                                             </td>
                                                             <td className="border border-black px-2 py-2 text-center font-bold">
@@ -578,24 +671,31 @@ export function PrintPreviewModal({
                                                 })}
 
                                                 {sItems.length < 6 &&
-                                                    Array.from({ length: 6 - sItems.length }).map((_, emptyIdx) => (
-                                                        <tr key={`empty-${emptyIdx}`} className="h-8">
-                                                            <td className="border border-black px-2 py-2 text-center text-gray-400">
-                                                                {sItems.length + emptyIdx + 1}
-                                                            </td>
-                                                            <td className="border border-black px-2 py-2 text-center"></td>
-                                                            {isModePAI && <td className="border border-black px-2 py-2 text-center"></td>}
-                                                            <td className="border border-black px-2.5 py-2 text-center"></td>
-                                                            <td className="border border-black px-3 py-2"></td>
-                                                            <td className="border border-black px-1 py-2 text-center"></td>
-                                                            <td className="border border-black px-1 py-2 text-center"></td>
-                                                            <td className="border border-black px-1 py-2 text-center"></td>
-                                                            <td className="border border-black px-2 py-2 text-center"></td>
-                                                            <td className="border border-black px-2 py-2 text-center"></td>
-                                                            <td className="border border-black px-2 py-2 text-center"></td>
-                                                            <td className="border border-black px-2 py-2 text-center"></td>
-                                                        </tr>
-                                                    ))}
+                                                    Array.from({ length: 6 - sItems.length }).map(
+                                                        (_, emptyIdx) => (
+                                                            <tr
+                                                                key={`empty-${emptyIdx}`}
+                                                                className="h-8"
+                                                            >
+                                                                <td className="border border-black px-2 py-2 text-center text-gray-400">
+                                                                    {sItems.length + emptyIdx + 1}
+                                                                </td>
+                                                                <td className="border border-black px-2 py-2 text-center"></td>
+                                                                {isModePAI && (
+                                                                    <td className="border border-black px-2 py-2 text-center"></td>
+                                                                )}
+                                                                <td className="border border-black px-2.5 py-2 text-center"></td>
+                                                                <td className="border border-black px-3 py-2"></td>
+                                                                <td className="border border-black px-1 py-2 text-center"></td>
+                                                                <td className="border border-black px-1 py-2 text-center"></td>
+                                                                <td className="border border-black px-1 py-2 text-center"></td>
+                                                                <td className="border border-black px-2 py-2 text-center"></td>
+                                                                <td className="border border-black px-2 py-2 text-center"></td>
+                                                                <td className="border border-black px-2 py-2 text-center"></td>
+                                                                <td className="border border-black px-2 py-2 text-center"></td>
+                                                            </tr>
+                                                        )
+                                                    )}
                                             </>
                                         )}
                                     </tbody>
@@ -611,21 +711,31 @@ export function PrintPreviewModal({
                                                 {schoolSettings?.kepalaSekolah || "-"}
                                             </p>
                                             <p className="text-[11px] mt-0.5">
-                                                {schoolSettings?.nipKepsek ? `NIP. ${schoolSettings.nipKepsek}` : "-"}
+                                                {schoolSettings?.nipKepsek
+                                                    ? `NIP. ${schoolSettings.nipKepsek}`
+                                                    : "-"}
                                             </p>
                                         </div>
 
                                         <div className="text-center w-72">
-                                            <p className="mb-1">{schoolSettings?.kecamatan || "Wanayasa"}, {sec.fullDateText}</p>
+                                            <p className="mb-1">
+                                                {schoolSettings?.kecamatan || "Wanayasa"},{" "}
+                                                {sec.fullDateText}
+                                            </p>
                                             <p className="font-semibold">
                                                 {isModePAI
                                                     ? `Guru Mata Pelajaran ${activeMapel || ""}`.trim()
                                                     : `Guru Pengampu / Wali Kelas ${getKelasWord(kelas)} (${toRoman(kelas)})`}
                                             </p>
                                             <div className="h-20"></div>
-                                            <p className="font-bold underline uppercase">{teacherName}</p>
+                                            <p className="font-bold underline uppercase">
+                                                {teacherName}
+                                            </p>
                                             <p className="text-[11px] mt-0.5">
-                                                NIP. {waliKelas?.nip && waliKelas.nip !== "-" ? waliKelas.nip : "-"}
+                                                NIP.{" "}
+                                                {waliKelas?.nip && waliKelas.nip !== "-"
+                                                    ? waliKelas.nip
+                                                    : "-"}
                                             </p>
                                         </div>
                                     </div>

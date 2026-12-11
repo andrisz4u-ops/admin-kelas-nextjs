@@ -3,12 +3,12 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
-import { validateProfilePhotoUrl } from "@/lib/security"
+import { validateProfilePhotoUrl, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 
 export async function GET() {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -57,7 +57,7 @@ export async function GET() {
 export async function POST(request: Request) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (session.user.role !== "admin") {
@@ -81,25 +81,47 @@ export async function POST(request: Request) {
         }> = []
 
         for (const data of waliKelasData) {
+            const parsedKelas = parseInt(String(data?.kelas), 10)
+            if (Number.isNaN(parsedKelas) || parsedKelas < 1 || parsedKelas > 6) {
+                return NextResponse.json({ error: "Kelas wali kelas harus antara 1 sampai 6" }, { status: 400 })
+            }
+            const cleanNama = typeof data?.nama === "string" ? data.nama.trim() : ""
+            const cleanUsername = typeof data?.username === "string" ? data.username.trim() : `guru${parsedKelas}`
+            if (!cleanUsername) {
+                return NextResponse.json({ error: `Username wali kelas ${parsedKelas} tidak boleh kosong` }, { status: 400 })
+            }
+
             let validatedPhoto: string | null | undefined = undefined
             if (data.fotoProfilUrl !== undefined) {
-                const photoCheck = validateProfilePhotoUrl(data.fotoProfilUrl)
-                if (!photoCheck.valid) {
-                    return NextResponse.json({ error: photoCheck.error }, { status: 400 })
+                // Treat server-generated avatar reference returned by GET as unchanged
+                if (typeof data.fotoProfilUrl === "string" && /^\/api\/avatar\?userId=[A-Za-z0-9_-]+(&t=\d+)?$/.test(data.fotoProfilUrl.trim())) {
+                    validatedPhoto = undefined
+                } else {
+                    const photoCheck = validateProfilePhotoUrl(data.fotoProfilUrl)
+                    if (!photoCheck.valid) {
+                        return NextResponse.json({ error: photoCheck.error }, { status: 400 })
+                    }
+                    validatedPhoto = photoCheck.normalized
                 }
-                validatedPhoto = photoCheck.normalized
             }
 
             const updatePayload: Record<string, unknown> = {
-                username: data.username,
-                name: data.nama,
-                nip: data.nip || null,
+                username: cleanUsername,
+                name: cleanNama,
+                nip: data.nip ? String(data.nip).trim() : null,
             }
 
             let createPasswordHash: string
-            if (data.password && data.password.trim() !== "") {
+            if (data.password && typeof data.password === "string" && data.password.trim() !== "") {
+                if (data.password.trim().length < 6) {
+                    return NextResponse.json(
+                        { error: `Password untuk wali kelas ${parsedKelas} minimal harus 6 karakter.` },
+                        { status: 400 }
+                    )
+                }
                 const hashedPassword = await bcrypt.hash(data.password.trim(), 10)
                 updatePayload.password = hashedPassword
+                updatePayload.tokenVersion = { increment: 1 }
                 createPasswordHash = hashedPassword
             } else {
                 createPasswordHash = await bcrypt.hash("guru123", 10)
@@ -110,10 +132,10 @@ export async function POST(request: Request) {
             }
 
             preparedWali.push({
-                kelas: data.kelas,
-                nama: data.nama,
-                nip: data.nip || null,
-                username: data.username,
+                kelas: parsedKelas,
+                nama: cleanNama,
+                nip: data.nip ? String(data.nip).trim() : null,
+                username: cleanUsername,
                 updatePayload,
                 createPasswordHash,
                 validatedPhoto,
@@ -155,6 +177,9 @@ export async function POST(request: Request) {
 
         return NextResponse.json({ message: "Saved" })
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2002")) {
+            return NextResponse.json({ error: "Username sudah digunakan oleh akun lain." }, { status: 400 })
+        }
         console.error("Error:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

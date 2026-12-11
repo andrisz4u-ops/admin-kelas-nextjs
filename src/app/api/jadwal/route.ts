@@ -3,13 +3,13 @@ import { prisma } from "@/lib/prisma"
 import { Prisma } from "@prisma/client"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
-import { checkAcademicWriteAccess, checkHomeroomWriteAccess } from "@/lib/security"
+import { checkAcademicWriteAccess, checkHomeroomWriteAccess, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
 export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions)
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!hasActiveSession(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
     const { searchParams } = new URL(request.url)
     const kelas = searchParams.get("kelas")
@@ -21,13 +21,21 @@ export async function GET(request: NextRequest) {
     try {
         const whereClause: Prisma.JadwalPelajaranWhereInput = {}
         if (kelas && kelas !== "ALL") {
-            whereClause.kelas = Number(kelas)
+            const parsedKelas = parseInt(kelas, 10)
+            if (Number.isNaN(parsedKelas) || parsedKelas < 1 || parsedKelas > 6) {
+                return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
+            }
+            whereClause.kelas = parsedKelas
         }
         if (mapel) {
             whereClause.mapel = { contains: mapel, mode: "insensitive" }
         }
         if (semester) {
-            whereClause.semester = Number(semester)
+            const parsedSem = parseInt(semester, 10)
+            if (parsedSem !== 1 && parsedSem !== 2) {
+                return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
+            }
+            whereClause.semester = parsedSem
         }
 
         const schedule = await prisma.jadwalPelajaran.findMany({
@@ -43,7 +51,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions)
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!hasActiveSession(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
     const userRole = session.user.role
     if (userRole === "kepsek" || userRole === "pengawas") {
@@ -56,11 +64,16 @@ export async function POST(request: NextRequest) {
         // Batch Copy Schedule between Semesters (homeroom guru of that class or admin only)
         if (body.action === "copy_semester") {
             const { fromSemester, toSemester, kelas: copyKelas } = body
+            const fromSemNum = parseInt(String(fromSemester), 10)
+            const toSemNum = parseInt(String(toSemester), 10)
             if (!fromSemester || !toSemester || !copyKelas) {
                 return NextResponse.json({ error: "fromSemester, toSemester, dan kelas diperlukan" }, { status: 400 })
             }
+            if ((fromSemNum !== 1 && fromSemNum !== 2) || (toSemNum !== 1 && toSemNum !== 2)) {
+                return NextResponse.json({ error: "Semester asal dan tujuan harus 1 atau 2" }, { status: 400 })
+            }
             const copyKelasNum = Number(copyKelas)
-            if (Number(fromSemester) === Number(toSemester)) {
+            if (fromSemNum === toSemNum) {
                 return NextResponse.json({ error: "Semester asal dan tujuan tidak boleh sama" }, { status: 400 })
             }
             const copyAccess = checkHomeroomWriteAccess(session.user, copyKelasNum)
@@ -68,10 +81,10 @@ export async function POST(request: NextRequest) {
                 return NextResponse.json({ error: copyAccess.error }, { status: copyAccess.status })
             }
             const sourceSchedules = await prisma.jadwalPelajaran.findMany({
-                where: { kelas: copyKelasNum, semester: Number(fromSemester) }
+                where: { kelas: copyKelasNum, semester: fromSemNum }
             })
             if (sourceSchedules.length === 0) {
-                return NextResponse.json({ error: `Tidak ada jadwal di Semester ${fromSemester} untuk disalin.` }, { status: 400 })
+                return NextResponse.json({ error: `Tidak ada jadwal di Semester ${fromSemNum} untuk disalin.` }, { status: 400 })
             }
 
             await prisma.$transaction(
@@ -81,7 +94,7 @@ export async function POST(request: NextRequest) {
                             kelas: copyKelasNum,
                             hari: item.hari,
                             jamKe: item.jamKe,
-                            semester: Number(toSemester)
+                            semester: toSemNum
                         }
                     },
                     update: { waktu: item.waktu, mapel: item.mapel, guru: item.guru },
@@ -92,20 +105,20 @@ export async function POST(request: NextRequest) {
                         waktu: item.waktu,
                         mapel: item.mapel,
                         guru: item.guru,
-                        semester: Number(toSemester)
+                        semester: toSemNum
                     }
                 }))
             )
-            return NextResponse.json({ success: true, message: `Berhasil menyalin ${sourceSchedules.length} slot jadwal ke Semester ${toSemester}.` })
+            return NextResponse.json({ success: true, message: `Berhasil menyalin ${sourceSchedules.length} slot jadwal ke Semester ${toSemNum}.` })
         }
 
         const { id, kelas, hari, jamKe, waktu, mapel, guru, semester } = body
         const targetKelas = Number(kelas)
         const targetJamKe = Number(jamKe)
-        const targetSemester = semester ? Number(semester) : 1
+        const targetSemester = semester !== undefined && semester !== null && semester !== "" ? Number(semester) : 1
         const VALID_DAYS = new Set(["Senin", "Selasa", "Rabu", "Kamis", "Jumat"])
 
-        if (!hari || jamKe === undefined || !waktu || !mapel) {
+        if (!hari || jamKe === undefined || jamKe === null || jamKe === "" || !waktu || !mapel) {
             return NextResponse.json({ error: "Field kelas, hari, jamKe, waktu, dan mapel wajib diisi" }, { status: 400 })
         }
         if (!VALID_DAYS.has(String(hari))) {
@@ -118,7 +131,7 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
         }
 
-        const writeAccess = checkAcademicWriteAccess(session.user, targetKelas, mapel)
+        const writeAccess = checkAcademicWriteAccess(session.user, targetKelas, mapel, { allowExclusiveForHomeroom: true })
         if (!writeAccess.allowed) {
             return NextResponse.json({ error: writeAccess.error }, { status: writeAccess.status })
         }
@@ -128,7 +141,7 @@ export async function POST(request: NextRequest) {
             if (!existingSlot) {
                 return NextResponse.json({ error: "Slot jadwal tidak ditemukan" }, { status: 404 })
             }
-            const existingAccess = checkAcademicWriteAccess(session.user, existingSlot.kelas, existingSlot.mapel)
+            const existingAccess = checkAcademicWriteAccess(session.user, existingSlot.kelas, existingSlot.mapel, { allowExclusiveForHomeroom: true })
             if (!existingAccess.allowed) {
                 return NextResponse.json({ error: existingAccess.error }, { status: existingAccess.status })
             }
@@ -139,7 +152,7 @@ export async function POST(request: NextRequest) {
                 data: {
                     kelas: targetKelas,
                     hari,
-                    jamKe: Number(jamKe),
+                    jamKe: targetJamKe,
                     waktu,
                     mapel,
                     guru,
@@ -160,7 +173,7 @@ export async function POST(request: NextRequest) {
                 }
             })
             if (existingAtSlot) {
-                const existingAccess = checkAcademicWriteAccess(session.user, existingAtSlot.kelas, existingAtSlot.mapel)
+                const existingAccess = checkAcademicWriteAccess(session.user, existingAtSlot.kelas, existingAtSlot.mapel, { allowExclusiveForHomeroom: true })
                 if (!existingAccess.allowed) {
                     return NextResponse.json({ error: existingAccess.error }, { status: existingAccess.status })
                 }
@@ -190,6 +203,9 @@ export async function POST(request: NextRequest) {
             return NextResponse.json(upserted)
         }
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2002")) {
+            return NextResponse.json({ error: "Slot jadwal pada hari dan jam tersebut sudah terisi." }, { status: 409 })
+        }
         console.error("Error saving schedule:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
@@ -197,7 +213,7 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
     const session = await getServerSession(authOptions)
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!hasActiveSession(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
     const userRole = session.user.role
     if (userRole === "kepsek" || userRole === "pengawas") {
@@ -214,7 +230,7 @@ export async function DELETE(request: NextRequest) {
         if (!existingSlot) {
             return NextResponse.json({ error: "Slot jadwal tidak ditemukan" }, { status: 404 })
         }
-        const deleteAccess = checkAcademicWriteAccess(session.user, existingSlot.kelas, existingSlot.mapel)
+        const deleteAccess = checkAcademicWriteAccess(session.user, existingSlot.kelas, existingSlot.mapel, { allowExclusiveForHomeroom: true })
         if (!deleteAccess.allowed) {
             return NextResponse.json({ error: deleteAccess.error }, { status: deleteAccess.status })
         }
@@ -222,6 +238,9 @@ export async function DELETE(request: NextRequest) {
         await prisma.jadwalPelajaran.delete({ where: { id } })
         return NextResponse.json({ success: true })
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Slot jadwal tidak ditemukan" }, { status: 404 })
+        }
         console.error("Error deleting schedule:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

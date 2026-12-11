@@ -5,9 +5,21 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
-import { checkAcademicWriteAccess } from "@/lib/security"
+import { checkAcademicWriteAccess, hasActiveSession } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
+
+function toNonNegInt(val: unknown, fallback: number): number {
+    if (val === undefined || val === null || val === "") return fallback
+    const n = Number(val)
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback
+}
+
+function toNullableNonNegInt(val: unknown): number | null {
+    if (val === undefined || val === null || val === "") return null
+    const n = Number(val)
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null
+}
 
 // Helper: determine tahunAjaran & semester from a date
 function determineTahunAjaranSemester(date: Date): { tahunAjaran: string; semester: number } {
@@ -24,7 +36,7 @@ function determineTahunAjaranSemester(date: Date): { tahunAjaran: string; semest
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -35,7 +47,10 @@ export async function GET(request: NextRequest) {
         const semesterParam = searchParams.get("semester")
 
         const whereClause: Prisma.JurnalWhereInput = {}
-        if (session.user.role === "guru" && session.user.kelas) {
+        if (session.user.role === "guru") {
+            if (!session.user.kelas) {
+                return NextResponse.json({ error: "Akses ditolak: Akun guru Anda belum memiliki penugasan kelas." }, { status: 403 })
+            }
             // Homeroom guru is scoped to their own class
             if (kelasParam && kelasParam !== "ALL") {
                 const parsedK = parseInt(kelasParam, 10)
@@ -90,7 +105,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -133,24 +148,27 @@ export async function POST(request: NextRequest) {
                 body.map(item => {
                     const tanggal = parseToUTCMidnight(item.tanggal)
                     const autoDetected = determineTahunAjaranSemester(tanggal)
-                    const tahunAjaran = item.tahunAjaran || defaultTahunAjaran || autoDetected.tahunAjaran
-                    const semester = item.semester ? parseInt(item.semester) : (defaultSemester || autoDetected.semester)
+                    const tahunAjaran = item.tahunAjaran || autoDetected.tahunAjaran || defaultTahunAjaran
+                    const rawSem = item.semester !== undefined && item.semester !== null && item.semester !== ""
+                        ? parseInt(String(item.semester), 10)
+                        : NaN
+                    const semester = rawSem === 1 || rawSem === 2 ? rawSem : (autoDetected.semester || defaultSemester)
 
                     return prisma.jurnal.create({
                         data: {
                             tanggal,
-                            jamKe: item.jamKe,
-                            mapel: item.mapel,
+                            jamKe: String(item.jamKe),
+                            mapel: String(item.mapel),
                             materi: item.materi || "Pembelajaran sesuai modul / silabus",
                             metode: item.metode || "-",
                             catatan: item.catatan || null,
                             siswaAbsen: item.siswaAbsen || null,
                             kategori: item.kategori || "KBM",
-                            jmlSakit: item.jmlSakit !== undefined ? Number(item.jmlSakit) : 0,
-                            jmlIzin: item.jmlIzin !== undefined ? Number(item.jmlIzin) : 0,
-                            jmlAlpha: item.jmlAlpha !== undefined ? Number(item.jmlAlpha) : 0,
-                            jmlHadir: item.jmlHadir !== undefined ? Number(item.jmlHadir) : null,
-                            jmlTdkHadir: item.jmlTdkHadir !== undefined ? Number(item.jmlTdkHadir) : 0,
+                            jmlSakit: toNonNegInt(item.jmlSakit, 0),
+                            jmlIzin: toNonNegInt(item.jmlIzin, 0),
+                            jmlAlpha: toNonNegInt(item.jmlAlpha, 0),
+                            jmlHadir: toNullableNonNegInt(item.jmlHadir),
+                            jmlTdkHadir: toNonNegInt(item.jmlTdkHadir, 0),
                             paraf: item.paraf || null,
                             kelas: parseInt(String(item.kelas), 10),
                             tahunAjaran,
@@ -194,26 +212,29 @@ export async function POST(request: NextRequest) {
 
         const parsedTanggal = parseToUTCMidnight(tanggal)
         const autoDetected = determineTahunAjaranSemester(parsedTanggal)
-        const finalTahunAjaran = bodyTahunAjaran || defaultTahunAjaran || autoDetected.tahunAjaran
-        const finalSemester = bodySemester ? parseInt(bodySemester) : (defaultSemester || autoDetected.semester)
+        const finalTahunAjaran = bodyTahunAjaran || autoDetected.tahunAjaran || defaultTahunAjaran
+        const rawBodySem = bodySemester !== undefined && bodySemester !== null && bodySemester !== ""
+            ? parseInt(String(bodySemester), 10)
+            : NaN
+        const finalSemester = rawBodySem === 1 || rawBodySem === 2 ? rawBodySem : (autoDetected.semester || defaultSemester)
 
         const jurnal = await prisma.jurnal.create({
             data: {
                 tanggal: parsedTanggal,
-                jamKe,
-                mapel,
-                materi,
+                jamKe: String(jamKe),
+                mapel: String(mapel),
+                materi: String(materi),
                 metode: metode || "-",
                 catatan,
                 siswaAbsen,
                 kategori: kategori || "KBM",
-                jmlSakit: jmlSakit !== undefined ? Number(jmlSakit) : 0,
-                jmlIzin: jmlIzin !== undefined ? Number(jmlIzin) : 0,
-                jmlAlpha: jmlAlpha !== undefined ? Number(jmlAlpha) : 0,
-                jmlHadir: jmlHadir !== undefined ? Number(jmlHadir) : null,
-                jmlTdkHadir: jmlTdkHadir !== undefined ? Number(jmlTdkHadir) : 0,
+                jmlSakit: toNonNegInt(jmlSakit, 0),
+                jmlIzin: toNonNegInt(jmlIzin, 0),
+                jmlAlpha: toNonNegInt(jmlAlpha, 0),
+                jmlHadir: toNullableNonNegInt(jmlHadir),
+                jmlTdkHadir: toNonNegInt(jmlTdkHadir, 0),
                 paraf: paraf || null,
-                kelas: parseInt(kelas),
+                kelas: targetKelas,
                 tahunAjaran: finalTahunAjaran,
                 semester: finalSemester,
             },

@@ -1,12 +1,25 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import toast from "react-hot-toast"
+import {
+    PageHeader,
+    StatCard,
+    SectionCard,
+    StatusBadge,
+    Button,
+    ConfirmDialog,
+    EmptyState,
+    CardGridSkeleton,
+    StatCardSkeleton,
+} from "@/components/ui"
+import type { StatusTone } from "@/components/ui"
 
 interface SpecialAccount {
     id: string
+    _tempId?: string
     name: string
     username: string
     password?: string
@@ -33,86 +46,91 @@ interface MapelItem {
     isCustom: boolean
 }
 
-// Tab component
-function Tab({ active, onClick, children, icon }: { active: boolean; onClick: () => void; children: React.ReactNode; icon: string }) {
-    return (
-        <button
-            onClick={onClick}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium rounded-lg transition-all ${active
-                    ? 'bg-black text-white shadow-lg'
-                    : 'bg-white text-[var(--accents-6)] hover:bg-[var(--accents-1)] border border-[var(--border)]'
-                }`}
-        >
-            <span className="text-lg">{icon}</span>
-            {children}
-        </button>
-    )
+function normalizeSpecialAccounts(rawData: SpecialAccount[]): SpecialAccount[] {
+    const existing = Array.isArray(rawData) ? rawData : []
+    const defaultRoles = [
+        { role: "kepsek", name: "", username: "" },
+        { role: "pengawas", name: "", username: "" },
+    ]
+
+    const mergedDefaults: SpecialAccount[] = defaultRoles.map((def) => {
+        const found = existing.find((e) => e.role === def.role)
+        return found
+            ? { ...found, password: "" }
+            : { ...def, id: "", _tempId: `default-${def.role}`, password: "", role: def.role, isActive: true }
+    })
+
+    const otherAccounts: SpecialAccount[] = existing
+        .filter((e) => e.role === "guru_mapel" || (e.role === "guru" && !e.kelas))
+        .map((acc) => ({ ...acc, password: "" }))
+
+    return [...mergedDefaults, ...otherAccounts]
+}
+
+function getRoleMeta(role: string): { label: string; tone: StatusTone } {
+    switch (role) {
+        case "kepsek":
+            return { label: "Kepala Sekolah", tone: "brand" }
+        case "pengawas":
+            return { label: "Pengawas", tone: "purple" }
+        case "guru_mapel":
+            return { label: "Guru Mapel", tone: "success" }
+        default:
+            return { label: "Staf / Lainnya", tone: "neutral" }
+    }
 }
 
 export default function ManajemenAkunPage() {
-    const { data: session } = useSession()
+    const { data: session, status: sessionStatus } = useSession()
     const router = useRouter()
     const isAdmin = session?.user?.role === "admin"
 
-    const [activeTab, setActiveTab] = useState<'wali' | 'special' | 'mapel'>('wali')
+    const [activeTab, setActiveTab] = useState<"wali" | "special" | "mapel">("wali")
     const [waliKelas, setWaliKelas] = useState<WaliKelasWithAccount[]>([])
     const [specialAccounts, setSpecialAccounts] = useState<SpecialAccount[]>([])
     const [mapelKelas, setMapelKelas] = useState<number>(1)
     const [mapelList, setMapelList] = useState<MapelItem[]>([])
+    const [mapelLoading, setMapelLoading] = useState(false)
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
 
-    // Delete confirmation state
-    const [deleteConfirm, setDeleteConfirm] = useState<{
-        show: boolean
+    const [deactivateTarget, setDeactivateTarget] = useState<{
         accountIndex: number
         accountId: string
         accountName: string
-        accountRole: string
     } | null>(null)
-    const [deleting, setDeleting] = useState(false)
+    const [deactivating, setDeactivating] = useState(false)
+
+    const mapelSeqRef = useRef(0)
+    const tempIdCounterRef = useRef(0)
 
     useEffect(() => {
+        if (sessionStatus === "loading") return
         if (session && !isAdmin) {
-            toast.error("Akses ditolak. Hanya admin.")
+            toast.error("Akses ditolak. Hanya admin yang dapat mengakses Manajemen Akun.")
             router.push("/dashboard")
         }
-    }, [session, isAdmin, router])
+    }, [session, sessionStatus, isAdmin, router])
 
     useEffect(() => {
         const fetchData = async () => {
             try {
                 const [waliRes, specialRes] = await Promise.all([
-                    fetch("/api/settings/wali-kelas"),
-                    fetch("/api/settings/special-accounts")
+                    fetch("/api/settings/wali-kelas", { cache: "no-store" }),
+                    fetch("/api/settings/special-accounts", { cache: "no-store" }),
                 ])
 
                 if (waliRes.ok) {
                     const data = await waliRes.json()
-                    setWaliKelas(data)
+                    setWaliKelas(Array.isArray(data) ? data : [])
                 }
 
                 if (specialRes.ok) {
                     const data = await specialRes.json()
-                    const defaultRoles = [
-                        { role: "kepsek", name: "", username: "" },
-                        { role: "pengawas", name: "", username: "" }
-                    ]
-
-                    const existing = data || []
-                    const mergedDefaults = defaultRoles.map(def => {
-                        const found = existing.find((e: SpecialAccount) => e.role === def.role)
-                        return found ? { ...found, password: "" } : { ...def, id: "", password: "", role: def.role }
-                    })
-
-                    const otherAccounts = existing.filter((e: SpecialAccount) =>
-                        e.role === "guru_mapel" || (e.role === "guru" && !e.kelas)
-                    ).map((acc: SpecialAccount) => ({ ...acc, password: "" }))
-
-                    setSpecialAccounts([...mergedDefaults, ...otherAccounts])
+                    setSpecialAccounts(normalizeSpecialAccounts(data))
                 }
             } catch {
-                console.error("Failed to fetch data")
+                toast.error("Gagal memuat data akun")
             } finally {
                 setLoading(false)
             }
@@ -120,27 +138,38 @@ export default function ManajemenAkunPage() {
         if (isAdmin) fetchData()
     }, [isAdmin])
 
-    // Fetch mapel when class changes
     useEffect(() => {
+        if (activeTab !== "mapel" || !isAdmin) return
+        const seq = ++mapelSeqRef.current
         const fetchMapel = async () => {
+            setMapelLoading(true)
             try {
-                const res = await fetch(`/api/settings/mapel?kelas=${mapelKelas}`)
+                const res = await fetch(`/api/settings/mapel?kelas=${mapelKelas}`, { cache: "no-store" })
                 if (res.ok) {
                     const data = await res.json()
-                    setMapelList(data)
+                    if (seq === mapelSeqRef.current) {
+                        setMapelList(Array.isArray(data) ? data : [])
+                    }
                 }
             } catch {
-                console.error("Failed to fetch mapel")
+                if (seq === mapelSeqRef.current) {
+                    toast.error("Gagal memuat daftar mata pelajaran")
+                }
+            } finally {
+                if (seq === mapelSeqRef.current) {
+                    setMapelLoading(false)
+                }
             }
         }
-        if (activeTab === 'mapel') fetchMapel()
-    }, [mapelKelas, activeTab])
+        fetchMapel()
+    }, [mapelKelas, activeTab, isAdmin])
 
     const updateWali = (kelas: number, field: keyof WaliKelasWithAccount, value: string) => {
-        setWaliKelas(prev => prev.map(w => w.kelas === kelas ? { ...w, [field]: value } : w))
+        setWaliKelas((prev) => prev.map((w) => (w.kelas === kelas ? { ...w, [field]: value } : w)))
     }
 
     const handleSaveWali = async () => {
+        if (saving) return
         setSaving(true)
         try {
             const res = await fetch("/api/settings/wali-kelas", {
@@ -148,85 +177,89 @@ export default function ManajemenAkunPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ waliKelasData: waliKelas }),
             })
-            if (res.ok) toast.success("Data wali kelas berhasil disimpan!")
-            else toast.error("Gagal menyimpan")
+            if (res.ok) {
+                toast.success("Data wali kelas berhasil disimpan!")
+                setWaliKelas((prev) => prev.map((w) => ({ ...w, password: "" })))
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan data wali kelas")
+            }
         } catch {
-            toast.error("Terjadi kesalahan")
+            toast.error("Terjadi kesalahan saat menyimpan")
         } finally {
             setSaving(false)
         }
     }
 
     const updateSpecialAccount = (index: number, field: string, value: string | boolean) => {
-        setSpecialAccounts(prev => prev.map((acc, i) => i === index ? { ...acc, [field]: value } : acc))
+        setSpecialAccounts((prev) => prev.map((acc, i) => (i === index ? { ...acc, [field]: value } : acc)))
     }
 
     const addSpecialAccount = (role: string) => {
-        setSpecialAccounts(prev => [...prev, {
-            id: "",
-            name: "",
-            username: "",
-            password: "",
-            role,
-            mapelDiampu: role === "guru_mapel" ? "" : undefined,
-        }])
+        const tempId = `new-${++tempIdCounterRef.current}`
+        setSpecialAccounts((prev) => [
+            ...prev,
+            {
+                id: "",
+                _tempId: tempId,
+                name: "",
+                username: "",
+                password: "",
+                role,
+                isActive: true,
+                mapelDiampu: role === "guru_mapel" ? "" : undefined,
+            },
+        ])
     }
 
     const removeSpecialAccount = (index: number) => {
         const acc = specialAccounts[index]
+        if (!acc) return
         if (acc.role === "kepsek" || acc.role === "pengawas") {
-            toast.error("Akun ini tidak bisa dihapus")
+            toast.error("Akun Kepala Sekolah dan Pengawas tidak dapat dinonaktifkan")
             return
         }
-        // If account has ID (already in database), show confirm dialog
         if (acc.id) {
-            setDeleteConfirm({
-                show: true,
+            setDeactivateTarget({
                 accountIndex: index,
                 accountId: acc.id,
                 accountName: acc.name || "(tanpa nama)",
-                accountRole: acc.role,
             })
         } else {
-            // New account (not yet saved), just remove from UI
-            setSpecialAccounts(prev => prev.filter((_, i) => i !== index))
+            setSpecialAccounts((prev) => prev.filter((_, i) => i !== index))
         }
     }
 
-    const handleDeleteAccount = async () => {
-        if (!deleteConfirm) return
-        setDeleting(true)
+    const executeDeactivateAccount = async () => {
+        if (!deactivateTarget) return
+        setDeactivating(true)
         try {
-            if (deleteConfirm.accountId) {
-                const res = await fetch("/api/settings/special-accounts", {
-                    method: "DELETE",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ id: deleteConfirm.accountId }),
-                })
-                const result = await res.json()
-                if (res.ok) {
-                    toast.success(result.message || "Akun berhasil dinonaktifkan")
-                    setSpecialAccounts(prev =>
-                        prev.map((acc, i) =>
-                            i === deleteConfirm.accountIndex ? { ...acc, isActive: false } : acc
-                        )
+            const res = await fetch("/api/settings/special-accounts", {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: deactivateTarget.accountId }),
+            })
+            const result = await res.json().catch(() => ({}))
+            if (res.ok) {
+                toast.success(result.message || "Akun berhasil dinonaktifkan")
+                setSpecialAccounts((prev) =>
+                    prev.map((acc, i) =>
+                        i === deactivateTarget.accountIndex ? { ...acc, isActive: false } : acc
                     )
-                } else {
-                    toast.error(result.error || "Gagal menonaktifkan akun")
-                    return
-                }
+                )
+                setDeactivateTarget(null)
             } else {
-                setSpecialAccounts(prev => prev.filter((_, i) => i !== deleteConfirm.accountIndex))
+                toast.error(result.error || "Gagal menonaktifkan akun")
             }
-            setDeleteConfirm(null)
         } catch {
-            toast.error("Terjadi kesalahan")
+            toast.error("Terjadi kesalahan saat menonaktifkan akun")
         } finally {
-            setDeleting(false)
+            setDeactivating(false)
         }
     }
 
     const handleSaveSpecial = async () => {
+        if (saving) return
         setSaving(true)
         try {
             const res = await fetch("/api/settings/special-accounts", {
@@ -235,27 +268,25 @@ export default function ManajemenAkunPage() {
                 body: JSON.stringify({ accounts: specialAccounts }),
             })
             if (res.ok) {
-                toast.success("Akun berhasil disimpan!")
-                // Refetch so newly created accounts immediately receive their DB IDs
-                const refreshRes = await fetch("/api/settings/special-accounts")
+                toast.success("Semua akun khusus berhasil disimpan!")
+                const refreshRes = await fetch("/api/settings/special-accounts", { cache: "no-store" })
                 if (refreshRes.ok) {
                     const refreshed = await refreshRes.json()
-                    if (Array.isArray(refreshed)) {
-                        setSpecialAccounts(refreshed.map((a: SpecialAccount) => ({ ...a, password: "" })))
-                    }
+                    setSpecialAccounts(normalizeSpecialAccounts(refreshed))
                 }
             } else {
                 const err = await res.json().catch(() => null)
-                toast.error(err?.error || "Gagal menyimpan")
+                toast.error(err?.error || "Gagal menyimpan akun khusus")
             }
         } catch {
-            toast.error("Terjadi kesalahan")
+            toast.error("Terjadi kesalahan saat menyimpan")
         } finally {
             setSaving(false)
         }
     }
 
     const handleSaveMapel = async () => {
+        if (saving) return
         setSaving(true)
         try {
             const res = await fetch("/api/settings/mapel", {
@@ -263,134 +294,175 @@ export default function ManajemenAkunPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ kelas: mapelKelas, mapelList }),
             })
-            if (res.ok) toast.success(`Nama mapel Kelas ${mapelKelas} berhasil disimpan!`)
-            else toast.error("Gagal menyimpan")
+            if (res.ok) {
+                toast.success(`Nama mapel Kelas ${mapelKelas} berhasil disimpan!`)
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menyimpan nama mapel")
+            }
         } catch {
-            toast.error("Terjadi kesalahan")
+            toast.error("Terjadi kesalahan saat menyimpan")
         } finally {
             setSaving(false)
         }
     }
 
-    const getRoleLabel = (role: string) => {
-        const labels: Record<string, { label: string; color: string; icon: string }> = {
-            kepsek: { label: "Kepala Sekolah", color: "bg-blue-100 text-blue-700 border-blue-200", icon: "👨‍💼" },
-            pengawas: { label: "Pengawas", color: "bg-purple-100 text-purple-700 border-purple-200", icon: "👁️" },
-            guru_mapel: { label: "Guru Mapel", color: "bg-emerald-100 text-emerald-700 border-emerald-200", icon: "📚" },
-            guru: { label: "Staff/Lainnya", color: "bg-gray-100 text-gray-700 border-gray-200", icon: "👤" },
-        }
-        return labels[role] || labels.guru
-    }
-
-    if (!isAdmin) {
+    if (sessionStatus === "loading") {
         return (
-            <div className="flex items-center justify-center min-h-[50vh]">
-                <div className="text-center">
-                    <span className="text-6xl">🔒</span>
-                    <h2 className="text-xl font-bold mt-4">Akses Ditolak</h2>
-                    <p className="text-[var(--accents-5)] mt-2">Hanya admin yang bisa mengakses halaman ini</p>
-                </div>
+            <div className="space-y-6">
+                <StatCardSkeleton count={4} />
+                <CardGridSkeleton count={6} />
             </div>
         )
     }
 
-    if (loading) {
-        return <div className="text-center text-[var(--accents-5)] py-12">Memuat data...</div>
+    if (!isAdmin) {
+        return (
+            <div className="surface-card mt-6">
+                <EmptyState
+                    title="Akses Ditolak"
+                    description="Hanya administrator yang dapat mengelola akun pengguna dan konfigurasi mata pelajaran."
+                    icon={
+                        <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                        </svg>
+                    }
+                />
+            </div>
+        )
     }
+
+    const activeSpecialCount = specialAccounts.filter((a) => a.isActive !== false && a.id).length
+    const inactiveSpecialCount = specialAccounts.filter((a) => a.isActive === false).length
 
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">👥 Manajemen Akun</h1>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">
-                        Kelola akun wali kelas, guru mapel, dan konfigurasi mata pelajaran
-                    </p>
-                </div>
+            <PageHeader
+                eyebrow="Administrasi Pengguna & Kurikulum"
+                title="Manajemen Akun"
+                description="Kelola akun wali kelas 1–6, kepala sekolah, pengawas, guru mapel, staf, dan nama mata pelajaran."
+            />
+
+            {/* Segmented Tabs */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100/90 border border-[var(--border-subtle)] rounded-xl w-fit">
+                <button
+                    type="button"
+                    onClick={() => setActiveTab("wali")}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-sm font-semibold transition-all cursor-pointer ${
+                        activeTab === "wali"
+                            ? "bg-white text-[var(--brand-primary)] shadow-xs border border-[var(--border-subtle)]"
+                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
+                    </svg>
+                    <span>Wali Kelas</span>
+                    <StatusBadge tone="brand" size="xs">1–6</StatusBadge>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setActiveTab("special")}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-sm font-semibold transition-all cursor-pointer ${
+                        activeTab === "special"
+                            ? "bg-white text-[var(--brand-primary)] shadow-xs border border-[var(--border-subtle)]"
+                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    <span>Akun Khusus</span>
+                    <StatusBadge tone="neutral" size="xs">{specialAccounts.length}</StatusBadge>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setActiveTab("mapel")}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-sm font-semibold transition-all cursor-pointer ${
+                        activeTab === "mapel"
+                            ? "bg-white text-[var(--brand-primary)] shadow-xs border border-[var(--border-subtle)]"
+                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
+                    </svg>
+                    <span>Nama Mapel</span>
+                </button>
             </div>
 
-            {/* Tabs */}
-            <div className="flex flex-wrap gap-2">
-                <Tab active={activeTab === 'wali'} onClick={() => setActiveTab('wali')} icon="👩‍🏫">
-                    Wali Kelas
-                </Tab>
-                <Tab active={activeTab === 'special'} onClick={() => setActiveTab('special')} icon="⭐">
-                    Akun Khusus
-                </Tab>
-                <Tab active={activeTab === 'mapel'} onClick={() => setActiveTab('mapel')} icon="📖">
-                    Nama Mapel
-                </Tab>
-            </div>
-
-            {/* Tab Content: Wali Kelas */}
-            {activeTab === 'wali' && (
-                <div className="space-y-4">
-                    {/* Panduan skenario */}
-                    <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg flex gap-3">
-                        <span className="text-blue-500 text-xl mt-0.5">ℹ️</span>
-                        <div className="text-sm text-blue-800">
-                            <p className="font-semibold mb-1">Panduan Pergantian Wali Kelas</p>
-                            <ul className="space-y-0.5 text-xs list-disc ml-4 text-blue-700">
-                                <li><strong>Guru Pensiun / Mutasi:</strong> Ganti nama, NIP, dan username pada kelas yang bersangkutan → klik Simpan</li>
-                                <li><strong>Guru Baru:</strong> Isi nama baru, username baru, dan password baru pada slot kelas → klik Simpan</li>
-                                <li>Slot kelas 1–6 selalu tersedia. Password dikosongkan = tidak berubah.</li>
+            {loading ? (
+                <CardGridSkeleton count={6} />
+            ) : activeTab === "wali" ? (
+                <div className="space-y-5">
+                    <div className="p-4 rounded-[14px] bg-[var(--brand-soft)] border border-[#cfe0ec] flex items-start gap-3">
+                        <svg className="w-5 h-5 text-[var(--brand-primary)] shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+                        </svg>
+                        <div className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                            <p className="font-semibold text-[var(--brand-primary)] mb-1">Panduan Pergantian Wali Kelas</p>
+                            <ul className="list-disc ml-4 space-y-0.5">
+                                <li><strong>Guru Pensiun / Mutasi:</strong> Ganti nama, NIP, dan username pada slot kelas terkait, lalu klik Simpan.</li>
+                                <li><strong>Reset Password:</strong> Isi password baru (minimal 6 karakter). Kosongkan kolom password jika tidak ingin mengubahnya.</li>
                             </ul>
                         </div>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                         {waliKelas.map((w) => (
-                            <div key={w.kelas} className="turbo-card p-5 hover:shadow-md transition-all">
-                                <div className="flex items-center gap-3 mb-4 pb-3 border-b border-[var(--border)]">
-                                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold text-xl shadow-lg">
-                                        {w.kelas}
+                            <div key={w.kelas} className="surface-card p-5 space-y-4">
+                                <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-11 h-11 rounded-xl bg-[var(--brand-primary)] text-white flex items-center justify-center font-display font-bold text-lg shadow-xs">
+                                            {w.kelas}
+                                        </div>
+                                        <div>
+                                            <h3 className="font-display font-bold text-[var(--ink-primary)]">Kelas {w.kelas}</h3>
+                                            <p className="text-xs text-[var(--ink-muted)]">Wali Kelas</p>
+                                        </div>
                                     </div>
-                                    <div>
-                                        <h3 className="font-bold text-[var(--foreground)]">Kelas {w.kelas}</h3>
-                                        <p className="text-xs text-[var(--accents-5)]">Wali Kelas</p>
-                                    </div>
+                                    <StatusBadge tone="brand" size="xs">Aktif</StatusBadge>
                                 </div>
 
                                 <div className="space-y-3">
                                     <div>
-                                        <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Nama Guru</label>
+                                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Nama Guru</label>
                                         <input
                                             type="text"
                                             value={w.nama}
                                             onChange={(e) => updateWali(w.kelas, "nama", e.target.value)}
-                                            className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                            className="input-field"
                                             placeholder="Nama lengkap..."
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">NIP</label>
+                                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">NIP</label>
                                         <input
                                             type="text"
                                             value={w.nip}
                                             onChange={(e) => updateWali(w.kelas, "nip", e.target.value)}
-                                            className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                            className="input-field font-mono tabular-nums"
                                             placeholder="NIP..."
                                         />
                                     </div>
-                                    <div className="grid grid-cols-2 gap-2">
+                                    <div className="grid grid-cols-2 gap-2.5">
                                         <div>
-                                            <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Username</label>
+                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Username</label>
                                             <input
                                                 type="text"
                                                 value={w.username}
                                                 onChange={(e) => updateWali(w.kelas, "username", e.target.value)}
-                                                className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                className="input-field font-mono text-xs"
                                                 placeholder="username"
                                             />
                                         </div>
                                         <div>
-                                            <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Password</label>
+                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Password Baru</label>
                                             <input
                                                 type="password"
                                                 value={w.password || ""}
                                                 onChange={(e) => updateWali(w.kelas, "password", e.target.value)}
-                                                className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                className="input-field"
                                                 placeholder="••••••••"
                                             />
                                         </div>
@@ -400,91 +472,98 @@ export default function ManajemenAkunPage() {
                         ))}
                     </div>
 
-                    <div className="flex justify-center pt-4">
-                        <button
-                            onClick={handleSaveWali}
-                            disabled={saving}
-                            className="h-11 px-8 bg-black text-white rounded-full font-medium shadow-lg hover:bg-gray-800 transition-all disabled:opacity-50"
-                        >
-                            {saving ? "Menyimpan..." : "💾 Simpan Semua Wali Kelas"}
-                        </button>
+                    <div className="flex justify-end pt-2">
+                        <Button variant="primary" size="lg" loading={saving} onClick={handleSaveWali}>
+                            Simpan Semua Wali Kelas
+                        </Button>
                     </div>
                 </div>
-            )}
+            ) : activeTab === "special" ? (
+                <div className="space-y-5">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <StatCard
+                            label="Akun Aktif"
+                            value={activeSpecialCount}
+                            hint="Dapat masuk ke sistem"
+                            tone="success"
+                        />
+                        <StatCard
+                            label="Guru Mapel"
+                            value={specialAccounts.filter((a) => a.role === "guru_mapel").length}
+                            hint="PAI, PJOK, AKPK, dll."
+                            tone="brand"
+                        />
+                        <StatCard
+                            label="Staf / Lainnya"
+                            value={specialAccounts.filter((a) => a.role === "guru").length}
+                            hint="Tenaga kependidikan"
+                            tone="info"
+                        />
+                        <StatCard
+                            label="Akun Nonaktif"
+                            value={inactiveSpecialCount}
+                            hint="Riwayat absensi & audit aman"
+                            tone={inactiveSpecialCount > 0 ? "danger" : "neutral"}
+                        />
+                    </div>
 
-            {/* Tab Content: Akun Khusus */}
-            {activeTab === 'special' && (
-                <div className="space-y-4">
-                    {/* Panduan skenario akun khusus */}
-                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg flex gap-3">
-                        <span className="text-amber-500 text-xl mt-0.5">ℹ️</span>
-                        <div className="text-sm text-amber-800">
-                            <p className="font-semibold mb-1">Panduan Guru Mapel / Staff</p>
-                            <ul className="space-y-0.5 text-xs list-disc ml-4 text-amber-700">
-                                <li><strong>Guru Baru:</strong> Klik &quot;+ Guru Mapel&quot; atau &quot;+ Staff&quot; → isi data → Simpan</li>
-                                <li><strong>Guru Pensiun / Mutasi:</strong> Klik tombol <span className="font-mono bg-red-100 text-red-700 px-1 rounded">🗑️ Hapus</span> pada kartu guru → konfirmasi → akun terhapus dari sistem</li>
-                                <li><strong>Kepala Sekolah / Pengawas:</strong> Edit nama dan password langsung → tidak bisa dihapus</li>
+                    <div className="p-4 rounded-[14px] bg-amber-50 border border-amber-200/90 flex items-start gap-3">
+                        <svg className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+                        </svg>
+                        <div className="text-xs text-amber-900 leading-relaxed">
+                            <p className="font-semibold mb-1">Panduan Akun Khusus (Soft-Delete &amp; Reaktivasi)</p>
+                            <ul className="list-disc ml-4 space-y-0.5">
+                                <li><strong>Guru Pensiun / Mutasi:</strong> Klik <em>Nonaktifkan</em> — akun diblokir dari login tanpa menghapus riwayat absensi &amp; audit. Dapat diaktifkan kembali kapan saja lalu klik <em>Simpan</em>.</li>
+                                <li><strong>Kepala Sekolah / Pengawas:</strong> Slot permanen, cukup perbarui nama, NIP, username, atau password.</li>
                             </ul>
                         </div>
                     </div>
 
-                    {/* Stats Cards */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                        {['kepsek', 'pengawas', 'guru_mapel', 'guru'].map(role => {
-                            const info = getRoleLabel(role)
-                            const count = specialAccounts.filter(a => a.role === role).length
-                            return (
-                                <div key={role} className={`p-4 rounded-xl border ${info.color}`}>
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-2xl">{info.icon}</span>
-                                        <div>
-                                            <p className="text-2xl font-bold">{count}</p>
-                                            <p className="text-xs font-medium">{info.label}</p>
-                                        </div>
-                                    </div>
-                                </div>
-                            )
-                        })}
-                    </div>
-
-                    {/* Account Cards */}
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                         {specialAccounts.map((acc, index) => {
-                            const info = getRoleLabel(acc.role)
+                            const roleMeta = getRoleMeta(acc.role)
+                            const isInactive = acc.isActive === false
                             return (
-                                <div key={index} className={`turbo-card p-5 hover:shadow-md transition-all ${acc.isActive === false ? "opacity-70 bg-gray-50 border-dashed" : ""}`}>
-                                    <div className="flex items-center justify-between mb-4 pb-3 border-b border-[var(--border)]">
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-2xl">{info.icon}</span>
-                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                                <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${info.color}`}>
-                                                    {info.label}
-                                                </span>
-                                                {acc.isActive === false && (
-                                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200">
-                                                        Nonaktif
-                                                    </span>
-                                                )}
-                                            </div>
+                                <div
+                                    key={acc.id || acc._tempId || `${acc.role}-${index}`}
+                                    className={`surface-card p-5 space-y-4 ${isInactive ? "opacity-75 bg-slate-50/80 border-dashed" : ""}`}
+                                >
+                                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                            <StatusBadge tone={roleMeta.tone} dot>
+                                                {roleMeta.label}
+                                            </StatusBadge>
+                                            {isInactive && (
+                                                <StatusBadge tone="danger" size="xs">
+                                                    Nonaktif
+                                                </StatusBadge>
+                                            )}
+                                            {!acc.id && acc.role !== "kepsek" && acc.role !== "pengawas" && (
+                                                <StatusBadge tone="warning" size="xs">
+                                                    Baru
+                                                </StatusBadge>
+                                            )}
                                         </div>
+
                                         {acc.role !== "kepsek" && acc.role !== "pengawas" && (
-                                            acc.isActive === false ? (
+                                            isInactive ? (
                                                 <button
                                                     type="button"
                                                     onClick={() => updateSpecialAccount(index, "isActive", true)}
-                                                    className="text-xs px-2 py-1 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded hover:bg-emerald-100 transition-colors"
+                                                    className="px-2.5 py-1 text-xs font-semibold bg-teal-50 border border-teal-200 text-teal-800 rounded-lg hover:bg-teal-100 transition-colors cursor-pointer"
                                                     title="Aktifkan kembali akun ini (lalu klik Simpan)"
                                                 >
-                                                    ✓ Aktifkan
+                                                    Aktifkan
                                                 </button>
                                             ) : (
                                                 <button
                                                     type="button"
                                                     onClick={() => removeSpecialAccount(index)}
-                                                    className="text-xs px-2 py-1 bg-red-50 border border-red-200 text-red-600 rounded hover:bg-red-100 transition-colors"
-                                                    title="Nonaktifkan akun ini (riwayat absensi & audit tetap aman)"
+                                                    className="px-2.5 py-1 text-xs font-semibold bg-rose-50 border border-rose-200 text-rose-700 rounded-lg hover:bg-rose-100 transition-colors cursor-pointer"
+                                                    title={acc.id ? "Nonaktifkan akun (riwayat absensi & audit tetap aman)" : "Hapus baris belum tersimpan"}
                                                 >
-                                                    🚫 Nonaktifkan
+                                                    {acc.id ? "Nonaktifkan" : "Hapus Baris"}
                                                 </button>
                                             )
                                         )}
@@ -492,55 +571,55 @@ export default function ManajemenAkunPage() {
 
                                     <div className="space-y-3">
                                         <div>
-                                            <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Nama</label>
+                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Nama Lengkap</label>
                                             <input
                                                 type="text"
                                                 value={acc.name}
                                                 onChange={(e) => updateSpecialAccount(index, "name", e.target.value)}
-                                                className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                className="input-field"
                                                 placeholder="Nama lengkap..."
                                             />
                                         </div>
                                         <div>
-                                            <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">NIP / NUPTK</label>
+                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">NIP / NUPTK</label>
                                             <input
                                                 type="text"
                                                 value={acc.nip || ""}
                                                 onChange={(e) => updateSpecialAccount(index, "nip", e.target.value)}
-                                                className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                className="input-field font-mono tabular-nums"
                                                 placeholder="NIP (opsional)..."
                                             />
                                         </div>
                                         {acc.role === "guru_mapel" && (
                                             <div>
-                                                <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Mapel Diampu</label>
+                                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Mapel Diampu</label>
                                                 <input
                                                     type="text"
                                                     value={acc.mapelDiampu || ""}
                                                     onChange={(e) => updateSpecialAccount(index, "mapelDiampu", e.target.value)}
-                                                    className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
-                                                    placeholder="PAI, PJOK, dll..."
+                                                    className="input-field"
+                                                    placeholder="PAI, PJOK, AKPK, dll..."
                                                 />
                                             </div>
                                         )}
-                                        <div className="grid grid-cols-2 gap-2">
+                                        <div className="grid grid-cols-2 gap-2.5">
                                             <div>
-                                                <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Username</label>
+                                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Username</label>
                                                 <input
                                                     type="text"
                                                     value={acc.username}
                                                     onChange={(e) => updateSpecialAccount(index, "username", e.target.value)}
-                                                    className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                    className="input-field font-mono text-xs"
                                                     placeholder="username"
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-xs font-medium text-[var(--accents-5)] mb-1">Password</label>
+                                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Password</label>
                                                 <input
                                                     type="password"
                                                     value={acc.password || ""}
                                                     onChange={(e) => updateSpecialAccount(index, "password", e.target.value)}
-                                                    className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-md outline-none focus:ring-1 focus:ring-black"
+                                                    className="input-field"
                                                     placeholder="••••••••"
                                                 />
                                             </div>
@@ -551,156 +630,128 @@ export default function ManajemenAkunPage() {
                         })}
 
                         {/* Add New Account Card */}
-                        <div className="turbo-card p-5 border-2 border-dashed border-[var(--border)] flex flex-col items-center justify-center gap-3 min-h-[200px]">
-                            <p className="text-sm text-[var(--accents-5)]">Tambah Akun Baru</p>
-                            <div className="flex gap-2">
-                                <button
-                                    onClick={() => addSpecialAccount("guru_mapel")}
-                                    className="px-3 py-2 bg-emerald-100 text-emerald-700 rounded-lg text-xs font-medium hover:bg-emerald-200"
-                                >
+                        <div className="rounded-[14px] border-2 border-dashed border-[var(--border-strong)] bg-white/70 p-6 flex flex-col items-center justify-center text-center gap-3 min-h-[240px]">
+                            <div className="w-11 h-11 rounded-xl bg-[var(--brand-soft)] text-[var(--brand-primary)] flex items-center justify-center">
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM4 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 0110.374 21c-2.331 0-4.512-.645-6.374-1.766z" />
+                                </svg>
+                            </div>
+                            <div>
+                                <p className="font-display font-bold text-sm text-[var(--ink-primary)]">Tambah Akun Baru</p>
+                                <p className="text-xs text-[var(--ink-muted)] mt-0.5">Pilih jenis akun untuk ditambahkan</p>
+                            </div>
+                            <div className="flex flex-wrap justify-center gap-2 mt-1">
+                                <Button variant="secondary" size="sm" onClick={() => addSpecialAccount("guru_mapel")}>
                                     + Guru Mapel
-                                </button>
-                                <button
-                                    onClick={() => addSpecialAccount("guru")}
-                                    className="px-3 py-2 bg-gray-100 text-gray-700 rounded-lg text-xs font-medium hover:bg-gray-200"
-                                >
-                                    + Staff
-                                </button>
+                                </Button>
+                                <Button variant="outline" size="sm" onClick={() => addSpecialAccount("guru")}>
+                                    + Staf Sekolah
+                                </Button>
                             </div>
                         </div>
                     </div>
 
-                    <div className="flex justify-center pt-4">
-                        <button
-                            onClick={handleSaveSpecial}
-                            disabled={saving}
-                            className="h-11 px-8 bg-black text-white rounded-full font-medium shadow-lg hover:bg-gray-800 transition-all disabled:opacity-50"
-                        >
-                            {saving ? "Menyimpan..." : "💾 Simpan Semua Akun"}
-                        </button>
+                    <div className="flex justify-end pt-2">
+                        <Button variant="primary" size="lg" loading={saving} onClick={handleSaveSpecial}>
+                            Simpan Semua Akun Khusus
+                        </Button>
                     </div>
                 </div>
-            )}
-
-            {/* Tab Content: Nama Mapel */}
-            {activeTab === 'mapel' && (
-                <div className="space-y-4">
-                    {/* Class Selector */}
-                    <div className="flex items-center gap-3">
-                        <span className="text-sm font-medium text-[var(--accents-5)]">Pilih Kelas:</span>
-                        <div className="flex gap-2">
-                            {[1, 2, 3, 4, 5, 6].map(k => (
+            ) : (
+                <div className="space-y-5">
+                    <div className="surface-card p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)] mr-1">
+                                Pilih Kelas:
+                            </span>
+                            {[1, 2, 3, 4, 5, 6].map((k) => (
                                 <button
                                     key={k}
+                                    type="button"
                                     onClick={() => setMapelKelas(k)}
-                                    className={`w-10 h-10 rounded-lg font-bold transition-all ${mapelKelas === k
-                                            ? 'bg-black text-white shadow-lg'
-                                            : 'bg-white border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--accents-1)]'
-                                        }`}
+                                    className={`w-10 h-10 rounded-[10px] font-display font-bold text-sm tabular-nums transition-all cursor-pointer ${
+                                        mapelKelas === k
+                                            ? "bg-[var(--brand-primary)] text-white shadow-xs"
+                                            : "bg-slate-50 border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-slate-100"
+                                    }`}
                                 >
                                     {k}
                                 </button>
                             ))}
                         </div>
+                        <StatusBadge tone="brand" size="md">
+                            {mapelList.length} Mata Pelajaran
+                        </StatusBadge>
                     </div>
 
-                    {/* Mapel Grid */}
-                    <div className="turbo-card p-6">
-                        <h3 className="font-semibold text-[var(--foreground)] mb-4">
-                            📚 Daftar Mata Pelajaran Kelas {mapelKelas}
-                        </h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            {mapelList.map((m, i) => (
-                                <div key={m.code} className="flex items-center gap-3 p-3 bg-[var(--accents-1)] rounded-lg">
-                                    <span className="w-8 h-8 rounded-lg bg-white border border-[var(--border)] flex items-center justify-center text-xs font-bold text-[var(--accents-5)]">
-                                        {i + 1}
-                                    </span>
-                                    <div className="flex-1">
-                                        <p className="text-xs text-[var(--accents-5)]">{m.code}</p>
-                                        <input
-                                            type="text"
-                                            value={m.name}
-                                            onChange={(e) => {
-                                                setMapelList(prev => prev.map((item, idx) =>
-                                                    idx === i ? { ...item, name: e.target.value, isCustom: true } : item
-                                                ))
-                                            }}
-                                            className="w-full px-2 py-1 text-sm bg-white border border-[var(--border)] rounded outline-none focus:ring-1 focus:ring-black"
-                                        />
+                    <SectionCard
+                        title={`Daftar Mata Pelajaran Kelas ${mapelKelas}`}
+                        description="Sesuaikan label nama mata pelajaran yang tampil di Input Nilai, Rekap Nilai, dan Leger Rapor."
+                        footer={
+                            <div className="flex justify-end">
+                                <Button variant="primary" loading={saving} onClick={handleSaveMapel}>
+                                    Simpan Mapel Kelas {mapelKelas}
+                                </Button>
+                            </div>
+                        }
+                    >
+                        {mapelLoading ? (
+                            <CardGridSkeleton count={6} />
+                        ) : mapelList.length === 0 ? (
+                            <EmptyState compact title="Belum ada daftar mata pelajaran" />
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                {mapelList.map((m, i) => (
+                                    <div
+                                        key={m.code}
+                                        className="flex items-center gap-3 p-3.5 bg-slate-50/80 border border-[var(--border-subtle)] rounded-xl"
+                                    >
+                                        <span className="w-8 h-8 rounded-lg bg-white border border-[var(--border-subtle)] flex items-center justify-center text-xs font-mono font-bold text-[var(--ink-muted)] tabular-nums shrink-0">
+                                            {i + 1}
+                                        </span>
+                                        <div className="flex-1 min-w-0">
+                                            <div className="flex items-center justify-between gap-2 mb-1">
+                                                <span className="text-[11px] font-mono font-semibold text-[var(--ink-muted)]">
+                                                    {m.code}
+                                                </span>
+                                                {m.isCustom && (
+                                                    <StatusBadge tone="info" size="xs">
+                                                        Kustom
+                                                    </StatusBadge>
+                                                )}
+                                            </div>
+                                            <input
+                                                type="text"
+                                                value={m.name}
+                                                onChange={(e) => {
+                                                    const val = e.target.value
+                                                    setMapelList((prev) =>
+                                                        prev.map((item, idx) =>
+                                                            idx === i ? { ...item, name: val, isCustom: true } : item
+                                                        )
+                                                    )
+                                                }}
+                                                className="input-field py-1.5 text-sm"
+                                            />
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
-                        </div>
-
-                        <div className="flex justify-center pt-6">
-                            <button
-                                onClick={handleSaveMapel}
-                                disabled={saving}
-                                className="h-11 px-8 bg-black text-white rounded-full font-medium shadow-lg hover:bg-gray-800 transition-all disabled:opacity-50"
-                            >
-                                {saving ? "Menyimpan..." : `💾 Simpan Mapel Kelas ${mapelKelas}`}
-                            </button>
-                        </div>
-                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </SectionCard>
                 </div>
             )}
 
-            {/* Modal Konfirmasi Hapus Akun */}
-            {deleteConfirm?.show && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
-                        <div className="p-5 border-b border-[var(--border)] bg-red-50 flex items-center gap-3">
-                            <span className="text-2xl">⚠️</span>
-                            <div>
-                                <h2 className="text-lg font-bold text-red-800">Hapus Akun Guru</h2>
-                                <p className="text-xs text-red-600">Tindakan ini tidak dapat dibatalkan</p>
-                            </div>
-                        </div>
-
-                        <div className="p-5 space-y-4">
-                            <p className="text-sm text-[var(--foreground)]">
-                                Anda akan menghapus akun <strong>{deleteConfirm.accountName}</strong> dari sistem.
-                            </p>
-
-                            <div className="p-3 bg-red-50 border border-red-200 rounded-lg space-y-1.5">
-                                <p className="text-xs font-semibold text-red-700">Yang akan terjadi:</p>
-                                <ul className="text-xs text-red-700 list-disc ml-4 space-y-0.5">
-                                    <li>Akun login guru ini akan dihapus permanen</li>
-                                    <li>Data absensi guru (jika ada) juga ikut terhapus</li>
-                                    <li>Guru tidak bisa lagi masuk ke sistem</li>
-                                </ul>
-                            </div>
-
-                            <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                                <p className="text-xs text-blue-700">
-                                    💡 <strong>Untuk guru pensiun / mutasi:</strong> Hapus akun ini, lalu tambahkan guru pengganti dengan klik &quot;+ Guru Mapel&quot; atau &quot;+ Staff&quot;.
-                                </p>
-                            </div>
-                        </div>
-
-                        <div className="p-4 border-t border-[var(--border)] flex justify-end gap-3 bg-[var(--accents-1)]">
-                            <button
-                                onClick={() => setDeleteConfirm(null)}
-                                disabled={deleting}
-                                className="px-4 py-2 text-sm font-medium text-[var(--accents-6)] hover:text-black disabled:opacity-50"
-                            >
-                                Batal
-                            </button>
-                            <button
-                                onClick={handleDeleteAccount}
-                                disabled={deleting}
-                                className="px-5 py-2 bg-red-600 text-white rounded-lg text-sm font-semibold hover:bg-red-700 disabled:opacity-50 transition-colors flex items-center gap-2"
-                            >
-                                {deleting ? (
-                                    <><span className="animate-spin inline-block">⏳</span> Menghapus...</>
-                                ) : (
-                                    <>🗑️ Ya, Hapus Permanen</>
-                                )}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+            <ConfirmDialog
+                open={deactivateTarget !== null}
+                title="Nonaktifkan Akun Pengguna"
+                message={`Nonaktifkan akun "${deactivateTarget?.accountName || ""}"?\n\nAkun tidak dapat lagi login ke sistem, namun seluruh riwayat absensi guru dan log audit tetap tersimpan aman dan dapat diaktifkan kembali kapan saja.`}
+                confirmLabel="Ya, Nonaktifkan"
+                variant="danger"
+                loading={deactivating}
+                onConfirm={executeDeactivateAccount}
+                onCancel={() => setDeactivateTarget(null)}
+            />
         </div>
     )
 }

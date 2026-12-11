@@ -56,7 +56,7 @@ export const siswaService = {
         })
     },
 
-    // Buat siswa baru
+    // Buat siswa baru (sekaligus sinkronisasi RiwayatKelas tahun ajaran aktif)
     async createSiswa(data: {
         nis: string
         nama: string
@@ -67,23 +67,67 @@ export const siswaService = {
         noHp?: string | null
     }) {
         const cleanNis = String(data.nis).trim()
+        const cleanNama = String(data.nama).trim()
+        if (!cleanNis || !cleanNama) {
+            throw new Error("NIS dan Nama wajib diisi")
+        }
+
+        const parsedKelas = data.kelas !== undefined ? parseInt(String(data.kelas), 10) : 1
+        if (!Number.isInteger(parsedKelas) || parsedKelas < 1 || parsedKelas > 6) {
+            throw new Error("Kelas harus berupa angka antara 1 sampai 6")
+        }
+
+        const rawJk = String(data.jenisKelamin || "L").trim().toUpperCase()
+        const jenisKelamin = rawJk.startsWith("P") ? "P" : "L"
+
         const existing = await prisma.siswa.findUnique({ where: { nis: cleanNis } })
         if (existing) {
             throw new Error("NIS sudah terdaftar")
         }
 
-        return prisma.siswa.create({
+        const settings = await prisma.schoolSettings.findFirst({ select: { tahunAjaran: true } })
+        const activeTahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
+
+        const created = await prisma.siswa.create({
             data: {
                 nis: cleanNis,
-                nama: String(data.nama).trim(),
-                jenisKelamin: String(data.jenisKelamin || "L").toUpperCase(),
-                kelas: data.kelas || 1,
+                nama: cleanNama,
+                jenisKelamin,
+                kelas: parsedKelas,
                 alamat: data.alamat || null,
                 namaOrtu: data.namaOrtu || null,
                 noHp: data.noHp || null,
                 status: "aktif",
             },
         })
+
+        // Keep active-year RiwayatKelas in sync if snapshot rows already exist for this year
+        try {
+            const hasYearSnapshot = await prisma.riwayatKelas.count({
+                where: { tahunAjaran: activeTahunAjaran },
+            })
+            if (hasYearSnapshot > 0) {
+                await prisma.riwayatKelas.upsert({
+                    where: {
+                        siswaId_tahunAjaran: {
+                            siswaId: created.id,
+                            tahunAjaran: activeTahunAjaran,
+                        },
+                    },
+                    update: { kelas: created.kelas, status: "aktif" },
+                    create: {
+                        siswaId: created.id,
+                        tahunAjaran: activeTahunAjaran,
+                        kelas: created.kelas,
+                        status: "aktif",
+                    },
+                })
+            }
+        } catch (err) {
+            console.error("RiwayatKelas sync on createSiswa warning:", err)
+        }
+
+        return created
     },
 
     // Hapus siswa by ID
@@ -131,23 +175,43 @@ export const siswaService = {
             }
         }
 
+        const rawJk = data.jenisKelamin !== undefined ? String(data.jenisKelamin).trim().toUpperCase() : existingStudent.jenisKelamin
+        const normalizedJk = rawJk.startsWith("P") ? "P" : "L"
+
         const updateData: Prisma.SiswaUpdateInput = {
             nama: data.nama !== undefined ? String(data.nama).trim() : existingStudent.nama,
-            jenisKelamin: data.jenisKelamin !== undefined ? String(data.jenisKelamin).toUpperCase() : existingStudent.jenisKelamin,
+            jenisKelamin: normalizedJk,
             alamat: data.alamat !== undefined ? data.alamat : existingStudent.alamat,
             namaOrtu: data.namaOrtu !== undefined ? data.namaOrtu : existingStudent.namaOrtu,
             noHp: data.noHp !== undefined ? data.noHp : existingStudent.noHp,
         }
 
+        let targetKelas = existingStudent.kelas
+        let targetStatus = existingStudent.status
+        const settings = userRole === "admin" ? await prisma.schoolSettings.findFirst({ select: { tahunAjaran: true } }) : null
+        const activeTahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
+
         if (userRole === "admin") {
-            if (data.kelas !== undefined) {
+            if (data.kelas !== undefined && data.kelas !== null && String(data.kelas) !== "") {
                 const parsedKelas = parseInt(String(data.kelas), 10)
-                if (!Number.isNaN(parsedKelas) && parsedKelas >= 1 && parsedKelas <= 6) {
-                    updateData.kelas = parsedKelas
+                if (Number.isNaN(parsedKelas) || parsedKelas < 1 || parsedKelas > 6) {
+                    throw new Error("Kelas harus berupa angka antara 1 sampai 6")
                 }
+                updateData.kelas = parsedKelas
+                targetKelas = parsedKelas
             }
             if (data.status && ["aktif", "nonaktif", "alumni"].includes(data.status)) {
                 updateData.status = data.status
+                targetStatus = data.status
+                if (data.status === "alumni") {
+                    updateData.kelas = 0
+                    targetKelas = 0
+                    if (!existingStudent.tahunLulus) {
+                        updateData.tahunLulus = activeTahunAjaran
+                    }
+                } else if (data.status === "aktif" && targetKelas < 1) {
+                    throw new Error("Kelas tujuan (1-6) wajib dipilih saat mengaktifkan kembali siswa alumni.")
+                }
             }
         }
 
@@ -162,10 +226,40 @@ export const siswaService = {
             }
         }
 
-        return prisma.siswa.update({
+        const updated = await prisma.siswa.update({
             where: { id },
             data: updateData,
         })
+
+        // Keep active-year RiwayatKelas in sync on class transfer or status change
+        if (userRole === "admin" && (targetKelas !== existingStudent.kelas || targetStatus !== existingStudent.status)) {
+            try {
+                const hasYearSnapshot = await prisma.riwayatKelas.count({
+                    where: { tahunAjaran: activeTahunAjaran },
+                })
+                if (hasYearSnapshot > 0) {
+                    await prisma.riwayatKelas.upsert({
+                        where: {
+                            siswaId_tahunAjaran: {
+                                siswaId: updated.id,
+                                tahunAjaran: activeTahunAjaran,
+                            },
+                        },
+                        update: { kelas: updated.kelas, status: updated.status },
+                        create: {
+                            siswaId: updated.id,
+                            tahunAjaran: activeTahunAjaran,
+                            kelas: updated.kelas,
+                            status: updated.status,
+                        },
+                    })
+                }
+            } catch (err) {
+                console.error("RiwayatKelas sync on updateSiswa warning:", err)
+            }
+        }
+
+        return updated
     },
 
     // Proses Kenaikan Kelas & Riwayat Kelas Snapshot (idempotent + bulk optimized)

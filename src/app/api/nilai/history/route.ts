@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { nilaiService } from "@/services/nilaiService"
+import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic"
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -27,7 +28,10 @@ export async function GET(request: NextRequest) {
         }
 
         // Homeroom guru hanya dapat melihat log audit kelasnya sendiri
-        if (session.user.role === "guru" && session.user.kelas) {
+        if (session.user.role === "guru") {
+            if (!session.user.kelas) {
+                return NextResponse.json({ error: "Akses ditolak: Akun guru Anda belum memiliki penugasan kelas." }, { status: 403 })
+            }
             if (kelas !== undefined && kelas !== session.user.kelas) {
                 return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat riwayat nilai kelas Anda sendiri." }, { status: 403 })
             }

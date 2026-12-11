@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic"
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -23,25 +24,45 @@ export async function GET(request: NextRequest) {
         if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
         }
-        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+        if (semester !== 1 && semester !== 2) {
+            return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
+        }
+        if (session.user.role === "guru" && (!session.user.kelas || kelas !== session.user.kelas)) {
             return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat analitik nilai kelas Anda sendiri." }, { status: 403 })
         }
 
         const settings = await prisma.schoolSettings.findFirst()
-        const tahunAjaran = tahunAjaranParam || settings?.tahunAjaran || getDefaultAcademicYear()
+        const activeSchoolYear = settings?.tahunAjaran || getDefaultAcademicYear()
+        const tahunAjaran = tahunAjaranParam || activeSchoolYear
+        const isCurrentActiveYear = tahunAjaran === activeSchoolYear
         const kkm = settings?.kkm ?? 70
 
         const riwayat = await prisma.riwayatKelas.findMany({
-            where: { kelas, tahunAjaran },
+            where: { kelas, tahunAjaran, status: { not: "nonaktif" } },
             include: {
-                siswa: { select: { id: true, nis: true, nama: true } },
+                siswa: { select: { id: true, nis: true, nama: true, status: true } },
             },
             orderBy: { siswa: { nama: "asc" } },
         })
 
         let students: { id: string; nis: string; nama: string }[] = []
         if (riwayat.length > 0) {
-            students = riwayat.map((r) => r.siswa)
+            const studentMap = new Map<string, { id: string; nis: string; nama: string }>()
+            for (const r of riwayat) {
+                if (!isCurrentActiveYear || r.siswa.status !== "nonaktif") {
+                    studentMap.set(r.siswa.id, { id: r.siswa.id, nis: r.siswa.nis, nama: r.siswa.nama })
+                }
+            }
+            if (isCurrentActiveYear) {
+                const activeCurrent = await prisma.siswa.findMany({
+                    where: { kelas, status: "aktif" },
+                    select: { id: true, nis: true, nama: true },
+                })
+                for (const s of activeCurrent) {
+                    if (!studentMap.has(s.id)) studentMap.set(s.id, s)
+                }
+            }
+            students = Array.from(studentMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, "id"))
         } else {
             students = await prisma.siswa.findMany({
                 where: { kelas, status: "aktif" },
@@ -92,11 +113,16 @@ export async function GET(request: NextRequest) {
             if (stList) stList.push(g)
             else gradesByStudent.set(g.siswaId, [g])
 
-            if (g.nilai >= 90) distribution.excellent++
-            else if (g.nilai >= 80) distribution.good++
-            else if (g.nilai >= kkm) distribution.average++
-            else if (g.nilai >= Math.max(0, kkm - 10)) distribution.belowAverage++
-            else distribution.poor++
+            if (g.nilai < kkm) {
+                if (g.nilai >= Math.max(0, kkm - 10)) distribution.belowAverage++
+                else distribution.poor++
+            } else if (g.nilai >= 90) {
+                distribution.excellent++
+            } else if (g.nilai >= 80) {
+                distribution.good++
+            } else {
+                distribution.average++
+            }
         }
 
         const subjects = Array.from(gradesBySubject.keys()).sort()
@@ -116,7 +142,8 @@ export async function GET(request: NextRequest) {
         }
 
         // Student rankings using the SAME equal-weighted subject average formula as /api/rekap/nilai
-        const studentAverages: { id: string; nama: string; avg: number; gradeCount: number }[] = []
+        // Uses standard competition ranking (1, 1, 3) for ties and unrounded means for class average
+        const studentAverages: { id: string; nama: string; avg: number; exactAvg: number; gradeCount: number }[] = []
         for (const student of students) {
             const studentGrades = gradesByStudent.get(student.id) || []
             if (studentGrades.length > 0) {
@@ -135,16 +162,25 @@ export async function GET(request: NextRequest) {
                     id: student.id,
                     nama: student.nama,
                     avg: Math.round(equalWeightedAvg * 10) / 10,
+                    exactAvg: equalWeightedAvg,
                     gradeCount: studentGrades.length,
                 })
             }
         }
-        studentAverages.sort((a, b) => b.avg - a.avg)
+        studentAverages.sort((a, b) => b.avg - a.avg || a.nama.localeCompare(b.nama, "id"))
 
-        const rankedStudents = studentAverages.map((s, idx) => ({
-            ...s,
-            rank: idx + 1,
-        }))
+        const rankedStudents: Array<{ id: string; nama: string; avg: number; gradeCount: number; rank: number }> = []
+        for (let idx = 0; idx < studentAverages.length; idx++) {
+            const s = studentAverages[idx]
+            const rank = idx > 0 && s.avg === studentAverages[idx - 1].avg ? rankedStudents[idx - 1].rank : idx + 1
+            rankedStudents.push({
+                id: s.id,
+                nama: s.nama,
+                avg: s.avg,
+                gradeCount: s.gradeCount,
+                rank,
+            })
+        }
 
         // Top 5 and non-overlapping Bottom 5 (students needing attention)
         const topStudents = rankedStudents.slice(0, 5)
@@ -177,12 +213,12 @@ export async function GET(request: NextRequest) {
                 }
                 subjectAverages.sort((a, b) => a.mapel.localeCompare(b.mapel))
 
-                const rankIdx = studentAverages.findIndex((s) => s.id === siswaId)
+                const rankedEntry = rankedStudents.find((s) => s.id === siswaId)
                 studentDetail = {
                     ...student,
-                    rank: rankIdx >= 0 ? rankIdx + 1 : 0,
-                    totalStudents: studentAverages.length,
-                    overallAvg: rankIdx >= 0 ? studentAverages[rankIdx].avg : 0,
+                    rank: rankedEntry ? rankedEntry.rank : 0,
+                    totalStudents: rankedStudents.length,
+                    overallAvg: rankedEntry ? rankedEntry.avg : 0,
                     subjectAverages,
                 }
             }
@@ -190,7 +226,7 @@ export async function GET(request: NextRequest) {
 
         const overallClassAvg =
             studentAverages.length > 0
-                ? Math.round(studentAverages.reduce((sum, s) => sum + s.avg, 0) / studentAverages.length)
+                ? Math.round(studentAverages.reduce((sum, s) => sum + s.exactAvg, 0) / studentAverages.length)
                 : 0
 
         return NextResponse.json({

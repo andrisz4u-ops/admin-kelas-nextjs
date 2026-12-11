@@ -1,12 +1,31 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import { getAcademicYearOptions, getDefaultAcademicYear, hitungTahunAjaranBaru } from "@/lib/academicYear"
-import { KalenderEventModal, KalenderConfigModal, KalenderCopyModal } from "@/components/kalender/KalenderModals"
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
+import {
+    getAcademicYearOptions,
+    getDefaultAcademicYear,
+    hitungTahunAjaranBaru,
+} from "@/lib/academicYear"
+import { getWIBDateParts, getWIBDateString } from "@/lib/dateUtils"
+import {
+    KalenderEventModal,
+    KalenderConfigModal,
+    KalenderCopyModal,
+} from "@/components/kalender/KalenderModals"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
+import {
+    PageHeader,
+    StatCard,
+    SectionCard,
+    StatusBadge,
+    Button,
+    ConfirmDialog,
+    EmptyState,
+    StatCardSkeleton,
+    Skeleton,
+} from "@/components/ui"
 
 interface KalenderEvent {
     id: string
@@ -29,22 +48,49 @@ interface KalenderConfig {
     semester2Selesai: string
 }
 
-const monthNames = [
-    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+const MONTH_NAMES = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
 ]
 
-const dayNames = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+const DAY_NAMES = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+
+function toYMD(dateStr: string | null | undefined): string {
+    if (!dateStr) return ""
+    return String(dateStr).split("T")[0]
+}
+
+function formatYMD(
+    dateStr: string | null | undefined,
+    options: Intl.DateTimeFormatOptions
+): string {
+    const ymd = toYMD(dateStr)
+    const parts = ymd.split("-").map(Number)
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return ymd
+    return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString("id-ID", options)
+}
 
 export default function KalenderAkademikPage() {
     const { data: session } = useSession()
     const { settings: schoolSettings } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
 
-    const today = new Date()
-    const [currentMonth, setCurrentMonth] = useState(today.getMonth())
-    const [currentYear, setCurrentYear] = useState(today.getFullYear())
-    const [selectedDate, setSelectedDate] = useState<string | null>(null)
+    const wibToday = useMemo(() => getWIBDateParts(), [])
+    const todayYMD = useMemo(() => getWIBDateString(), [])
+
+    const [currentMonth, setCurrentMonth] = useState(wibToday.month)
+    const [currentYear, setCurrentYear] = useState(wibToday.year)
+    const [selectedDate, setSelectedDate] = useState<string | null>(todayYMD)
     const [tahunAjaran, setTahunAjaran] = useState(getDefaultAcademicYear())
     const [availableYears, setAvailableYears] = useState<string[]>(getAcademicYearOptions())
 
@@ -60,8 +106,11 @@ export default function KalenderAkademikPage() {
     const [showConfigModal, setShowConfigModal] = useState(false)
     const [showCopyModal, setShowCopyModal] = useState(false)
     const [saving, setSaving] = useState(false)
+    const [deleting, setDeleting] = useState(false)
+    const [pendingDeleteEventId, setPendingDeleteEventId] = useState<string | null>(null)
 
-    // Event form state
+    const fetchAbortRef = useRef<AbortController | null>(null)
+
     const [eventForm, setEventForm] = useState({
         judul: "",
         tipe: "event",
@@ -72,7 +121,6 @@ export default function KalenderAkademikPage() {
         deskripsi: "",
     })
 
-    // Config form state
     const [configForm, setConfigForm] = useState({
         semester1Mulai: "",
         semester1Selesai: "",
@@ -80,28 +128,40 @@ export default function KalenderAkademikPage() {
         semester2Selesai: "",
     })
 
-    // Copy form state
-    const [copyTargetYear, setCopyTargetYear] = useState(() => hitungTahunAjaranBaru(getDefaultAcademicYear()))
+    const [copyTargetYear, setCopyTargetYear] = useState(() =>
+        hitungTahunAjaranBaru(getDefaultAcademicYear())
+    )
 
-    // Fetch calendar data
+    // Fetch calendar data with abort protection
     const fetchCalendar = useCallback(async (year: string) => {
+        if (fetchAbortRef.current) {
+            fetchAbortRef.current.abort()
+        }
+        const controller = new AbortController()
+        fetchAbortRef.current = controller
+
         setLoading(true)
         try {
-            const res = await fetch(`/api/kalender?tahunAjaran=${encodeURIComponent(year)}`)
+            const res = await fetch(
+                `/api/kalender?tahunAjaran=${encodeURIComponent(year)}`,
+                { signal: controller.signal }
+            )
+            if (controller.signal.aborted) return
             if (res.ok) {
                 const data = await res.json()
+                if (controller.signal.aborted) return
                 setConfig(data.config || null)
-                setEvents(data.events || [])
-                setHolidays(data.holidays || [])
-                if (data.availableYears) {
+                setEvents(Array.isArray(data.events) ? data.events : [])
+                setHolidays(Array.isArray(data.holidays) ? data.holidays : [])
+                if (Array.isArray(data.availableYears) && data.availableYears.length > 0) {
                     setAvailableYears(data.availableYears)
                 }
                 if (data.config) {
                     setConfigForm({
-                        semester1Mulai: data.config.semester1Mulai ? data.config.semester1Mulai.split("T")[0] : "",
-                        semester1Selesai: data.config.semester1Selesai ? data.config.semester1Selesai.split("T")[0] : "",
-                        semester2Mulai: data.config.semester2Mulai ? data.config.semester2Mulai.split("T")[0] : "",
-                        semester2Selesai: data.config.semester2Selesai ? data.config.semester2Selesai.split("T")[0] : "",
+                        semester1Mulai: toYMD(data.config.semester1Mulai),
+                        semester1Selesai: toYMD(data.config.semester1Selesai),
+                        semester2Mulai: toYMD(data.config.semester2Mulai),
+                        semester2Selesai: toYMD(data.config.semester2Selesai),
                     })
                 } else {
                     setConfigForm({
@@ -114,19 +174,19 @@ export default function KalenderAkademikPage() {
             } else {
                 toast.error("Gagal memuat kalender akademik")
             }
-        } catch (error) {
-            console.error("Fetch calendar error:", error)
+        } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") return
             toast.error("Terjadi kesalahan saat memuat kalender")
         } finally {
-            setLoading(false)
+            if (!controller.signal.aborted) setLoading(false)
         }
     }, [])
 
     // Initial load: fetch school setting then calendar
     useEffect(() => {
         fetch("/api/settings/school")
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
                 const activeYear = data?.tahunAjaran || getDefaultAcademicYear()
                 setTahunAjaran(activeYear)
                 setCopyTargetYear(hitungTahunAjaranBaru(activeYear))
@@ -135,67 +195,71 @@ export default function KalenderAkademikPage() {
             .catch(() => {
                 fetchCalendar(getDefaultAcademicYear())
             })
+
+        return () => {
+            fetchAbortRef.current?.abort()
+        }
     }, [fetchCalendar])
 
-    // Change year
     const handleYearChange = (newYear: string) => {
         setTahunAjaran(newYear)
         setCopyTargetYear(hitungTahunAjaranBaru(newYear))
         fetchCalendar(newYear)
     }
 
-    const getDaysInMonth = (month: number, year: number) => {
-        return new Date(year, month + 1, 0).getDate()
-    }
+    const getDaysInMonth = (month: number, year: number) =>
+        new Date(year, month + 1, 0).getDate()
 
-    const getFirstDayOfMonth = (month: number, year: number) => {
-        return new Date(year, month, 1).getDay()
-    }
+    const getFirstDayOfMonth = (month: number, year: number) =>
+        new Date(year, month, 1).getDay()
 
-    const isHoliday = (dateStr: string) => {
-        return holidays.includes(dateStr)
-    }
+    const holidaySet = useMemo(() => new Set(holidays), [holidays])
+
+    const isHoliday = (dateStr: string) => holidaySet.has(dateStr)
 
     const isWeekend = (day: number, month: number, year: number) => {
-        const date = new Date(year, month, day)
-        return date.getDay() === 0 || date.getDay() === 6
+        const d = new Date(year, month, day).getDay()
+        return d === 0 || d === 6
     }
 
-    const isToday = (day: number, month: number, year: number) => {
-        return day === today.getDate() && month === today.getMonth() && year === today.getFullYear()
-    }
-
-    // Get events for a specific date (single or within range)
-    const getEventsForDate = (dateStr: string) => {
-        const targetDate = new Date(dateStr)
-        return events.filter(e => {
-            const start = new Date(e.tanggalMulai.split("T")[0])
-            const end = e.tanggalSelesai ? new Date(e.tanggalSelesai.split("T")[0]) : start
-            return targetDate >= start && targetDate <= end
-        })
-    }
+    const getEventsForDate = useCallback(
+        (dateStr: string) =>
+            events.filter((e) => {
+                const start = toYMD(e.tanggalMulai)
+                const end = e.tanggalSelesai ? toYMD(e.tanggalSelesai) : start
+                return dateStr >= start && dateStr <= end
+            }),
+        [events]
+    )
 
     const prevMonth = () => {
         if (currentMonth === 0) {
             setCurrentMonth(11)
-            setCurrentYear(currentYear - 1)
+            setCurrentYear((y) => y - 1)
         } else {
-            setCurrentMonth(currentMonth - 1)
+            setCurrentMonth((m) => m - 1)
         }
     }
 
     const nextMonth = () => {
         if (currentMonth === 11) {
             setCurrentMonth(0)
-            setCurrentYear(currentYear + 1)
+            setCurrentYear((y) => y + 1)
         } else {
-            setCurrentMonth(currentMonth + 1)
+            setCurrentMonth((m) => m + 1)
         }
     }
 
-    // Open Modal Add Event
+    const jumpToToday = () => {
+        setCurrentMonth(wibToday.month)
+        setCurrentYear(wibToday.year)
+        setSelectedDate(todayYMD)
+    }
+
     const handleOpenAddEvent = (presetDate?: string) => {
-        const date = presetDate || `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-01`
+        const date =
+            presetDate ||
+            `${currentYear}-${String(currentMonth + 1).padStart(2, "0")}-01`
         setEditingEvent(null)
         setEventForm({
             judul: "",
@@ -209,14 +273,13 @@ export default function KalenderAkademikPage() {
         setShowEventModal(true)
     }
 
-    // Open Modal Edit Event
     const handleOpenEditEvent = (ev: KalenderEvent) => {
         setEditingEvent(ev)
         setEventForm({
             judul: ev.judul,
             tipe: ev.tipe,
-            tanggalMulai: ev.tanggalMulai ? ev.tanggalMulai.split("T")[0] : "",
-            tanggalSelesai: ev.tanggalSelesai ? ev.tanggalSelesai.split("T")[0] : "",
+            tanggalMulai: toYMD(ev.tanggalMulai),
+            tanggalSelesai: toYMD(ev.tanggalSelesai),
             isLibur: ev.isLibur,
             semester: ev.semester || 1,
             deskripsi: ev.deskripsi || "",
@@ -224,17 +287,26 @@ export default function KalenderAkademikPage() {
         setShowEventModal(true)
     }
 
-    // Save Event (Create or Update)
     const handleSaveEvent = async (e: React.FormEvent) => {
         e.preventDefault()
-        if (!eventForm.judul || !eventForm.tanggalMulai) {
+        if (saving) return
+        if (!eventForm.judul.trim() || !eventForm.tanggalMulai) {
             toast.error("Judul dan tanggal mulai wajib diisi")
+            return
+        }
+        if (
+            eventForm.tanggalSelesai &&
+            eventForm.tanggalSelesai < eventForm.tanggalMulai
+        ) {
+            toast.error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai")
             return
         }
 
         setSaving(true)
         try {
-            const url = editingEvent ? `/api/kalender/event/${editingEvent.id}` : "/api/kalender"
+            const url = editingEvent
+                ? `/api/kalender/event/${editingEvent.id}`
+                : "/api/kalender"
             const method = editingEvent ? "PUT" : "POST"
 
             const res = await fetch(url, {
@@ -242,55 +314,61 @@ export default function KalenderAkademikPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     ...eventForm,
+                    judul: eventForm.judul.trim(),
                     tahunAjaran,
                 }),
             })
 
             if (res.ok) {
-                toast.success(editingEvent ? "Agenda berhasil diperbarui" : "Agenda berhasil ditambahkan")
+                toast.success(
+                    editingEvent
+                        ? "Agenda berhasil diperbarui"
+                        : "Agenda berhasil ditambahkan"
+                )
                 setShowEventModal(false)
                 fetchCalendar(tahunAjaran)
             } else {
-                const err = await res.json()
+                const err = await res.json().catch(() => ({}))
                 toast.error(err.error || "Gagal menyimpan agenda")
             }
-        } catch (error) {
-            console.error("Save event error:", error)
+        } catch {
             toast.error("Terjadi kesalahan sistem")
         } finally {
             setSaving(false)
         }
     }
 
-    const [pendingDeleteEventId, setPendingDeleteEventId] = useState<string | null>(null)
-
-    // Delete Event
-    const handleDeleteEvent = (id: string) => {
-        setPendingDeleteEventId(id)
-    }
-
     const executeDeleteEvent = async () => {
-        if (!pendingDeleteEventId) return
+        if (!pendingDeleteEventId || deleting) return
         const id = pendingDeleteEventId
-        setPendingDeleteEventId(null)
-
+        setDeleting(true)
         try {
             const res = await fetch(`/api/kalender/event/${id}`, { method: "DELETE" })
             if (res.ok) {
                 toast.success("Agenda berhasil dihapus")
+                setPendingDeleteEventId(null)
                 fetchCalendar(tahunAjaran)
             } else {
-                toast.error("Gagal menghapus agenda")
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal menghapus agenda")
             }
-        } catch (error) {
-            console.error("Delete event error:", error)
+        } catch {
             toast.error("Terjadi kesalahan sistem")
+        } finally {
+            setDeleting(false)
         }
     }
 
-    // Save Config (Semester range)
     const handleSaveConfig = async (e: React.FormEvent) => {
         e.preventDefault()
+        if (saving) return
+        if (
+            configForm.semester1Mulai > configForm.semester1Selesai ||
+            configForm.semester2Mulai > configForm.semester2Selesai
+        ) {
+            toast.error("Tanggal selesai semester tidak boleh lebih awal dari tanggal mulai")
+            return
+        }
         setSaving(true)
         try {
             const res = await fetch("/api/kalender/config", {
@@ -307,34 +385,35 @@ export default function KalenderAkademikPage() {
                 setShowConfigModal(false)
                 fetchCalendar(tahunAjaran)
             } else {
-                const err = await res.json()
+                const err = await res.json().catch(() => ({}))
                 toast.error(err.error || "Gagal menyimpan konfigurasi semester")
             }
-        } catch (error) {
-            console.error("Save config error:", error)
+        } catch {
             toast.error("Terjadi kesalahan sistem")
         } finally {
             setSaving(false)
         }
     }
 
-    // Copy Calendar to New Year
     const handleCopyCalendar = async (e: React.FormEvent) => {
         e.preventDefault()
-        if (!copyTargetYear) return
+        if (!copyTargetYear.trim() || saving) return
 
         setSaving(true)
         try {
             const srcStart = parseInt(tahunAjaran.split("/")[0], 10)
             const dstStart = parseInt(copyTargetYear.split("/")[0], 10)
-            const computedShift = !Number.isNaN(srcStart) && !Number.isNaN(dstStart) ? dstStart - srcStart : 1
+            const computedShift =
+                !Number.isNaN(srcStart) && !Number.isNaN(dstStart)
+                    ? dstStart - srcStart
+                    : 1
 
             const res = await fetch("/api/kalender/copy", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     sourceTahunAjaran: tahunAjaran,
-                    targetTahunAjaran: copyTargetYear,
+                    targetTahunAjaran: copyTargetYear.trim(),
                     shiftYears: computedShift,
                 }),
             })
@@ -343,88 +422,120 @@ export default function KalenderAkademikPage() {
                 const result = await res.json()
                 toast.success(result.message || "Kalender berhasil disalin")
                 setShowCopyModal(false)
-                setTahunAjaran(copyTargetYear)
-                fetchCalendar(copyTargetYear)
+                const nextYear = copyTargetYear.trim()
+                setTahunAjaran(nextYear)
+                fetchCalendar(nextYear)
             } else {
-                const err = await res.json()
+                const err = await res.json().catch(() => ({}))
                 toast.error(err.error || "Gagal menyalin kalender")
             }
-        } catch (error) {
-            console.error("Copy calendar error:", error)
+        } catch {
             toast.error("Terjadi kesalahan sistem")
         } finally {
             setSaving(false)
         }
     }
 
-    // Render calendar grid
+    const stats = useMemo(() => {
+        const liburCount = events.filter((e) => e.isLibur || e.tipe === "holiday").length
+        const examCount = events.filter((e) => e.tipe === "exam").length
+        const upcoming = events
+            .filter((ev) => toYMD(ev.tanggalMulai) >= todayYMD)
+            .sort((a, b) => toYMD(a.tanggalMulai).localeCompare(toYMD(b.tanggalMulai)))
+        return {
+            total: events.length,
+            liburCount,
+            examCount,
+            upcomingCount: upcoming.length,
+            upcomingPreview: upcoming.slice(0, 6),
+        }
+    }, [events, todayYMD])
+
+    const selectedEvents = selectedDate ? getEventsForDate(selectedDate) : []
+
     const renderCalendar = () => {
         const daysInMonth = getDaysInMonth(currentMonth, currentYear)
         const firstDay = getFirstDayOfMonth(currentMonth, currentYear)
         const days = []
 
-        // Empty cells before day 1
         for (let i = 0; i < firstDay; i++) {
-            days.push(<div key={`empty-${i}`} className="h-14 sm:h-20 bg-[var(--accents-1)]/40" />)
+            days.push(
+                <div
+                    key={`empty-${i}`}
+                    className="h-16 sm:h-22 bg-slate-50/70 border-b border-r border-[var(--border-subtle)]"
+                />
+            )
         }
 
-        // Days of the month
         for (let day = 1; day <= daysInMonth; day++) {
-            const dateStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+            const dateStr = `${currentYear}-${String(currentMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`
             const holiday = isHoliday(dateStr)
             const weekend = isWeekend(day, currentMonth, currentYear)
-            const todayCheck = isToday(day, currentMonth, currentYear)
+            const todayCheck = dateStr === todayYMD
+            const isSelected = selectedDate === dateStr
             const dayEvents = getEventsForDate(dateStr)
-            const hasEvent = dayEvents.length > 0
 
             days.push(
                 <div
                     key={day}
                     onClick={() => setSelectedDate(dateStr)}
-                    className={`group h-14 sm:h-20 p-1.5 border border-[var(--border)] cursor-pointer transition-all hover:bg-[var(--accents-1)] relative flex flex-col justify-between ${
-                        todayCheck ? "ring-2 ring-blue-500 bg-blue-50/50" : ""
-                    } ${holiday || weekend ? "bg-red-50/60" : "bg-white"} ${
-                        selectedDate === dateStr ? "ring-2 ring-black" : ""
+                    className={`group h-16 sm:h-22 p-1.5 border-b border-r border-[var(--border-subtle)] cursor-pointer transition-colors relative flex flex-col justify-between ${
+                        holiday || weekend ? "bg-rose-50/45" : "bg-white"
+                    } hover:bg-[var(--brand-soft)]/35 ${
+                        isSelected
+                            ? "ring-2 ring-inset ring-[var(--brand-primary)] bg-[var(--brand-soft)]/40"
+                            : todayCheck
+                                ? "ring-2 ring-inset ring-sky-500/80 bg-sky-50/40"
+                                : ""
                     }`}
                 >
                     <div className="flex items-center justify-between">
-                        <span className={`text-sm font-semibold ${
-                            todayCheck ? "text-blue-600 font-bold" :
-                            holiday || weekend ? "text-red-500" : "text-[var(--foreground)]"
-                        }`}>
+                        <span
+                            className={`text-xs sm:text-sm font-mono font-semibold tabular-nums leading-none ${
+                                todayCheck
+                                    ? "px-1.5 py-0.5 rounded-md bg-[var(--brand-primary)] text-white"
+                                    : holiday || weekend
+                                        ? "text-rose-600"
+                                        : "text-[var(--ink-primary)]"
+                            }`}
+                        >
                             {day}
                         </span>
                         {isAdmin && (
                             <button
+                                type="button"
                                 onClick={(e) => {
                                     e.stopPropagation()
                                     handleOpenAddEvent(dateStr)
                                 }}
                                 title="Tambah agenda pada tanggal ini"
                                 aria-label={`Tambah agenda pada tanggal ${dateStr}`}
-                                className="opacity-70 sm:opacity-0 sm:hover:opacity-100 sm:group-hover:opacity-100 focus:opacity-100 text-xs text-blue-600 hover:text-blue-800 p-1 rounded"
+                                className="opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 w-5 h-5 flex items-center justify-center rounded bg-[var(--brand-soft)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary)] hover:text-white text-xs font-bold transition-colors cursor-pointer"
                             >
                                 +
                             </button>
                         )}
                     </div>
 
-                    {hasEvent && (
+                    {dayEvents.length > 0 && (
                         <div className="flex gap-1 flex-wrap mt-auto">
                             {dayEvents.slice(0, 3).map((e) => (
-                                <div
+                                <span
                                     key={e.id}
                                     title={e.judul}
                                     className={`w-2 h-2 rounded-full ${
-                                        e.tipe === 'holiday' ? 'bg-red-500' :
-                                        e.tipe === 'exam' ? 'bg-amber-500' :
-                                        e.tipe === 'semester' ? 'bg-emerald-500' :
-                                        'bg-blue-500'
+                                        e.tipe === "holiday"
+                                            ? "bg-rose-500"
+                                            : e.tipe === "exam"
+                                                ? "bg-amber-500"
+                                                : e.tipe === "semester"
+                                                    ? "bg-teal-600"
+                                                    : "bg-sky-600"
                                     }`}
                                 />
                             ))}
                             {dayEvents.length > 3 && (
-                                <span className="text-[9px] text-[var(--accents-5)] font-bold">
+                                <span className="text-[10px] font-mono text-[var(--ink-muted)] font-bold">
                                     +{dayEvents.length - 3}
                                 </span>
                             )}
@@ -437,127 +548,172 @@ export default function KalenderAkademikPage() {
         return days
     }
 
-    const selectedEvents = selectedDate ? getEventsForDate(selectedDate) : []
-    const selectedDateObj = selectedDate ? new Date(selectedDate) : null
-
-    // Upcoming events from today
-    const upcomingEvents = events
-        .filter(ev => {
-            const start = new Date(ev.tanggalMulai.split("T")[0])
-            return start >= new Date(today.getFullYear(), today.getMonth(), today.getDate())
-        })
-        .slice(0, 6)
-
     return (
         <div className="space-y-6">
-            {/* Header & Control Actions */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">
-                        Kalender Akademik 📅
-                    </h1>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">
-                        Sistem Kalender Pendidikan Dinamis {schoolSettings.namaSekolah}
-                    </p>
-                </div>
+            <PageHeader
+                eyebrow="Kalender Pendidikan"
+                title="Kalender Akademik"
+                description={`Jadwal kegiatan sekolah, ujian, dan hari libur dinamis ${schoolSettings.namaSekolah}`}
+                actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-2 bg-white px-3 py-1.5 rounded-[10px] border border-[var(--border-strong)] shadow-2xs">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                TP
+                            </span>
+                            <select
+                                aria-label="Pilih tahun ajaran"
+                                value={tahunAjaran}
+                                onChange={(e) => handleYearChange(e.target.value)}
+                                className="bg-transparent text-sm font-mono font-bold text-[var(--ink-primary)] outline-none cursor-pointer"
+                            >
+                                {availableYears.map((yr) => (
+                                    <option key={yr} value={yr}>
+                                        {yr}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
 
-                {/* Right controls: Academic Year selector & Admin Actions */}
-                <div className="flex flex-wrap items-center gap-2">
-                    {/* Year Selector */}
-                    <div className="flex items-center gap-2 bg-[var(--accents-1)] px-3 py-1.5 rounded-lg border border-[var(--border)]">
-                        <label className="text-xs font-semibold text-[var(--accents-5)]">Tahun Ajaran:</label>
-                        <select
-                            value={tahunAjaran}
-                            onChange={(e) => handleYearChange(e.target.value)}
-                            className="bg-transparent text-sm font-bold text-[var(--foreground)] outline-none cursor-pointer"
-                        >
-                            {availableYears.map((yr) => (
-                                <option key={yr} value={yr} className="bg-white text-black">
-                                    {yr}
-                                </option>
-                            ))}
-                        </select>
+                        {isAdmin && (
+                            <>
+                                <Button
+                                    variant="primary"
+                                    size="md"
+                                    onClick={() => handleOpenAddEvent()}
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                                        </svg>
+                                    }
+                                >
+                                    Tambah Agenda
+                                </Button>
+
+                                <Button
+                                    variant="outline"
+                                    size="md"
+                                    onClick={() => setShowConfigModal(true)}
+                                    title="Atur tanggal mulai dan selesai semester"
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                        </svg>
+                                    }
+                                >
+                                    Rentang Semester
+                                </Button>
+
+                                <Button
+                                    variant="success"
+                                    size="md"
+                                    onClick={() => setShowCopyModal(true)}
+                                    title="Salin kalender ke tahun ajaran baru"
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                        </svg>
+                                    }
+                                >
+                                    Salin Tahun Baru
+                                </Button>
+                            </>
+                        )}
                     </div>
+                }
+            />
 
-                    {/* Admin Actions */}
-                    {isAdmin && (
-                        <>
-                            <button
-                                onClick={() => handleOpenAddEvent()}
-                                className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
-                            >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                                </svg>
-                                Tambah Agenda
-                            </button>
-
-                            <button
-                                onClick={() => setShowConfigModal(true)}
-                                className="px-3 py-2 bg-[var(--accents-2)] hover:bg-[var(--accents-3)] text-[var(--foreground)] text-xs font-semibold rounded-lg border border-[var(--border)] transition-colors flex items-center gap-1.5"
-                                title="Atur tanggal mulai dan selesai semester"
-                            >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                </svg>
-                                Rentang Semester
-                            </button>
-
-                            <button
-                                onClick={() => setShowCopyModal(true)}
-                                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
-                                title="Salin kalender ke tahun ajaran baru"
-                            >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                                </svg>
-                                Salin ke Tahun Baru
-                            </button>
-                        </>
-                    )}
+            {/* KPI Summary */}
+            {loading ? (
+                <StatCardSkeleton count={4} />
+            ) : (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <StatCard
+                        label="Total Agenda"
+                        value={stats.total}
+                        hint={`Tahun Ajaran ${tahunAjaran}`}
+                        tone="brand"
+                    />
+                    <StatCard
+                        label="Hari Libur KBM"
+                        value={stats.liburCount}
+                        hint="Dikecualikan dari hari efektif"
+                        tone="danger"
+                    />
+                    <StatCard
+                        label="Ujian / Asesmen"
+                        value={stats.examCount}
+                        hint="PTS, PAS, SAS, dan ujian sekolah"
+                        tone="warning"
+                    />
+                    <StatCard
+                        label="Agenda Mendatang"
+                        value={stats.upcomingCount}
+                        hint="Mulai hari ini (WIB)"
+                        tone="success"
+                    />
                 </div>
-            </div>
+            )}
 
             {loading ? (
-                <div className="flex items-center justify-center p-16 turbo-card">
-                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-                    <span className="ml-3 text-sm text-[var(--accents-5)]">Memuat kalender akademik...</span>
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <div className="lg:col-span-2 surface-card p-6 space-y-4">
+                        <Skeleton className="h-8 w-48" />
+                        <Skeleton className="h-[420px] w-full" />
+                    </div>
+                    <div className="space-y-4">
+                        <Skeleton className="h-28 w-full rounded-[14px]" />
+                        <Skeleton className="h-44 w-full rounded-[14px]" />
+                        <Skeleton className="h-52 w-full rounded-[14px]" />
+                    </div>
                 </div>
             ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     {/* Calendar Grid */}
                     <div className="lg:col-span-2">
-                        <div className="turbo-card overflow-hidden shadow-sm">
+                        <SectionCard noPadding>
                             {/* Month Navigation */}
-                            <div className="flex items-center justify-between p-4 border-b border-[var(--border)] bg-[var(--accents-1)]">
-                                <button
-                                    onClick={prevMonth}
-                                    className="p-2 hover:bg-[var(--accents-2)] rounded-lg transition-colors"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                                    </svg>
-                                </button>
-                                <h2 className="text-lg font-bold text-[var(--foreground)]">
-                                    {monthNames[currentMonth]} {currentYear}
+                            <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border-subtle)] bg-slate-50/70">
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        aria-label="Bulan sebelumnya"
+                                        onClick={prevMonth}
+                                        className="p-2 hover:bg-slate-200/70 rounded-[8px] transition-colors cursor-pointer text-[var(--ink-secondary)]"
+                                    >
+                                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                                        </svg>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="Bulan berikutnya"
+                                        onClick={nextMonth}
+                                        className="p-2 hover:bg-slate-200/70 rounded-[8px] transition-colors cursor-pointer text-[var(--ink-secondary)]"
+                                    >
+                                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                                        </svg>
+                                    </button>
+                                </div>
+
+                                <h2 className="font-display text-base sm:text-lg font-bold text-[var(--ink-primary)]">
+                                    {MONTH_NAMES[currentMonth]} {currentYear}
                                 </h2>
-                                <button
-                                    onClick={nextMonth}
-                                    className="p-2 hover:bg-[var(--accents-2)] rounded-lg transition-colors"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                                    </svg>
-                                </button>
+
+                                <Button variant="secondary" size="sm" onClick={jumpToToday}>
+                                    Hari Ini
+                                </Button>
                             </div>
 
                             {/* Day Headers */}
-                            <div className="grid grid-cols-7 border-b border-[var(--border)]">
-                                {dayNames.map((day, i) => (
+                            <div className="grid grid-cols-7 border-b border-[var(--border-subtle)]">
+                                {DAY_NAMES.map((day, i) => (
                                     <div
                                         key={day}
-                                        className={`p-2 text-center text-xs font-semibold ${
-                                            i === 0 || i === 6 ? "text-red-500 bg-red-50/50" : "text-[var(--accents-5)] bg-[var(--accents-1)]"
+                                        className={`py-2.5 text-center text-[11px] font-bold uppercase tracking-wider border-r last:border-r-0 border-[var(--border-subtle)] ${
+                                            i === 0 || i === 6
+                                                ? "text-rose-600 bg-rose-50/50"
+                                                : "text-[var(--ink-muted)] bg-slate-50"
                                         }`}
                                     >
                                         {day}
@@ -566,128 +722,184 @@ export default function KalenderAkademikPage() {
                             </div>
 
                             {/* Calendar Days */}
-                            <div className="grid grid-cols-7">
-                                {renderCalendar()}
-                            </div>
-                        </div>
+                            <div className="grid grid-cols-7">{renderCalendar()}</div>
+                        </SectionCard>
                     </div>
 
                     {/* Sidebar Details */}
                     <div className="space-y-4">
                         {/* Legend */}
-                        <div className="turbo-card p-4">
-                            <h3 className="font-semibold text-[var(--foreground)] mb-3 text-sm">Keterangan Warna</h3>
-                            <div className="grid grid-cols-2 gap-2 text-xs">
-                                <div className="flex items-center gap-2">
-                                    <div className="w-3 h-3 rounded-full bg-red-500" />
-                                    <span className="text-[var(--accents-5)]">Hari Libur</span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <div className="w-3 h-3 rounded-full bg-amber-500" />
-                                    <span className="text-[var(--accents-5)]">Ujian/PTS/SAS</span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <div className="w-3 h-3 rounded-full bg-emerald-500" />
-                                    <span className="text-[var(--accents-5)]">Awal/Rapor</span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <div className="w-3 h-3 rounded-full bg-blue-500" />
-                                    <span className="text-[var(--accents-5)]">Kegiatan Sekolah</span>
-                                </div>
+                        <SectionCard title="Keterangan Kategori">
+                            <div className="grid grid-cols-2 gap-2.5 text-xs">
+                                <StatusBadge tone="danger" dot size="sm">
+                                    Hari Libur
+                                </StatusBadge>
+                                <StatusBadge tone="warning" dot size="sm">
+                                    Ujian / SAS
+                                </StatusBadge>
+                                <StatusBadge tone="success" dot size="sm">
+                                    Awal / Rapor
+                                </StatusBadge>
+                                <StatusBadge tone="info" dot size="sm">
+                                    Kegiatan
+                                </StatusBadge>
                             </div>
-                        </div>
+                        </SectionCard>
 
-                        {/* Semester Range Summary Card */}
+                        {/* Semester Range Summary */}
                         {config && (
-                            <div className="turbo-card p-4 border-l-4 border-l-blue-500">
-                                <div className="flex items-center justify-between mb-2">
-                                    <h3 className="font-semibold text-sm text-[var(--foreground)]">Rentang Semester Aktif</h3>
-                                    {isAdmin && (
-                                        <button
+                            <SectionCard
+                                title="Rentang Semester Aktif"
+                                actions={
+                                    isAdmin ? (
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
                                             onClick={() => setShowConfigModal(true)}
-                                            className="text-xs text-blue-600 hover:underline"
                                         >
                                             Ubah
-                                        </button>
-                                    )}
-                                </div>
-                                <div className="space-y-1.5 text-xs text-[var(--accents-5)]">
-                                    <div>
-                                        <span className="font-medium text-[var(--foreground)]">Semester 1: </span>
-                                        {new Date(config.semester1Mulai).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} s/d{" "}
-                                        {new Date(config.semester1Selesai).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}
+                                        </Button>
+                                    ) : undefined
+                                }
+                            >
+                                <div className="space-y-2 text-xs text-[var(--ink-secondary)]">
+                                    <div className="p-2.5 rounded-[10px] bg-slate-50 border border-[var(--border-subtle)]">
+                                        <p className="font-bold text-[var(--ink-primary)] mb-0.5">
+                                            Semester 1 (Ganjil)
+                                        </p>
+                                        <p className="font-mono tabular-nums text-[var(--ink-muted)]">
+                                            {formatYMD(config.semester1Mulai, {
+                                                day: "numeric",
+                                                month: "short",
+                                                year: "numeric",
+                                            })}{" "}
+                                            s/d{" "}
+                                            {formatYMD(config.semester1Selesai, {
+                                                day: "numeric",
+                                                month: "short",
+                                                year: "numeric",
+                                            })}
+                                        </p>
                                     </div>
-                                    <div>
-                                        <span className="font-medium text-[var(--foreground)]">Semester 2: </span>
-                                        {new Date(config.semester2Mulai).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} s/d{" "}
-                                        {new Date(config.semester2Selesai).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}
+                                    <div className="p-2.5 rounded-[10px] bg-slate-50 border border-[var(--border-subtle)]">
+                                        <p className="font-bold text-[var(--ink-primary)] mb-0.5">
+                                            Semester 2 (Genap)
+                                        </p>
+                                        <p className="font-mono tabular-nums text-[var(--ink-muted)]">
+                                            {formatYMD(config.semester2Mulai, {
+                                                day: "numeric",
+                                                month: "short",
+                                                year: "numeric",
+                                            })}{" "}
+                                            s/d{" "}
+                                            {formatYMD(config.semester2Selesai, {
+                                                day: "numeric",
+                                                month: "short",
+                                                year: "numeric",
+                                            })}
+                                        </p>
                                     </div>
                                 </div>
-                            </div>
+                            </SectionCard>
                         )}
 
                         {/* Selected Date Events */}
                         {selectedDate && (
-                            <div className="turbo-card p-4 border border-[var(--border)]">
-                                <div className="flex items-center justify-between mb-3">
-                                    <h3 className="font-semibold text-[var(--foreground)] text-sm">
-                                        {selectedDateObj?.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
-                                    </h3>
-                                    {isAdmin && (
-                                        <button
+                            <SectionCard
+                                title={formatYMD(selectedDate, {
+                                    weekday: "long",
+                                    day: "numeric",
+                                    month: "long",
+                                    year: "numeric",
+                                })}
+                                actions={
+                                    isAdmin ? (
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
                                             onClick={() => handleOpenAddEvent(selectedDate)}
-                                            className="text-xs text-blue-600 hover:underline font-semibold"
                                         >
                                             + Tambah
-                                        </button>
-                                    )}
-                                </div>
-
+                                        </Button>
+                                    ) : undefined
+                                }
+                            >
                                 {selectedEvents.length > 0 ? (
                                     <div className="space-y-2.5">
                                         {selectedEvents.map((event) => (
                                             <div
                                                 key={event.id}
-                                                className={`p-3 rounded-lg text-xs border relative group ${
-                                                    event.tipe === 'holiday' ? 'bg-red-50 text-red-800 border-red-200' :
-                                                    event.tipe === 'exam' ? 'bg-amber-50 text-amber-800 border-amber-200' :
-                                                    event.tipe === 'semester' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
-                                                    'bg-blue-50 text-blue-800 border-blue-200'
+                                                className={`p-3 rounded-[10px] text-xs border border-l-[3px] ${
+                                                    event.tipe === "holiday"
+                                                        ? "bg-rose-50/70 text-rose-900 border-rose-200 border-l-rose-500"
+                                                        : event.tipe === "exam"
+                                                            ? "bg-amber-50/70 text-amber-950 border-amber-200 border-l-amber-500"
+                                                            : event.tipe === "semester"
+                                                                ? "bg-teal-50/70 text-teal-900 border-teal-200 border-l-teal-600"
+                                                                : "bg-sky-50/70 text-sky-900 border-sky-200 border-l-sky-600"
                                                 }`}
                                             >
-                                                <div className="flex items-start justify-between">
-                                                    <div>
-                                                        <p className="font-bold text-sm">{event.judul}</p>
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div className="min-w-0">
+                                                        <p className="font-bold text-sm leading-snug">
+                                                            {event.judul}
+                                                        </p>
                                                         {event.deskripsi && (
-                                                            <p className="text-[11px] opacity-80 mt-0.5">{event.deskripsi}</p>
+                                                            <p className="text-[11px] opacity-85 mt-0.5">
+                                                                {event.deskripsi}
+                                                            </p>
                                                         )}
                                                         {event.tanggalSelesai && (
-                                                            <p className="text-[10px] mt-1 font-semibold">
-                                                                Rentang: {new Date(event.tanggalMulai).toLocaleDateString("id-ID")} - {new Date(event.tanggalSelesai).toLocaleDateString("id-ID")}
+                                                            <p className="text-[10.5px] font-mono tabular-nums mt-1 font-semibold">
+                                                                {formatYMD(event.tanggalMulai, {
+                                                                    day: "numeric",
+                                                                    month: "short",
+                                                                    year: "numeric",
+                                                                })}{" "}
+                                                                –{" "}
+                                                                {formatYMD(event.tanggalSelesai, {
+                                                                    day: "numeric",
+                                                                    month: "short",
+                                                                    year: "numeric",
+                                                                })}
                                                             </p>
                                                         )}
                                                         {event.isLibur && (
-                                                            <span className="inline-block mt-1 px-1.5 py-0.5 text-[9px] font-bold uppercase bg-red-200 text-red-800 rounded">
-                                                                Libur KBM
-                                                            </span>
+                                                            <div className="mt-1.5">
+                                                                <StatusBadge tone="danger" size="xs">
+                                                                    Libur KBM
+                                                                </StatusBadge>
+                                                            </div>
                                                         )}
                                                     </div>
 
                                                     {isAdmin && (
-                                                        <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
+                                                        <div className="flex items-center gap-1 shrink-0">
                                                             <button
-                                                                onClick={() => handleOpenEditEvent(event)}
-                                                                className="p-1 hover:bg-black/10 rounded"
+                                                                type="button"
+                                                                aria-label={`Edit ${event.judul}`}
+                                                                onClick={() =>
+                                                                    handleOpenEditEvent(event)
+                                                                }
+                                                                className="p-1.5 hover:bg-black/10 rounded-lg cursor-pointer"
                                                                 title="Edit"
                                                             >
-                                                                ✏️
+                                                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                                                </svg>
                                                             </button>
                                                             <button
-                                                                onClick={() => handleDeleteEvent(event.id)}
-                                                                className="p-1 hover:bg-red-200 rounded"
+                                                                type="button"
+                                                                aria-label={`Hapus ${event.judul}`}
+                                                                onClick={() =>
+                                                                    setPendingDeleteEventId(event.id)
+                                                                }
+                                                                className="p-1.5 hover:bg-rose-200/80 text-rose-700 rounded-lg cursor-pointer"
                                                                 title="Hapus"
                                                             >
-                                                                🗑️
+                                                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                                </svg>
                                                             </button>
                                                         </div>
                                                     )}
@@ -696,42 +908,68 @@ export default function KalenderAkademikPage() {
                                         ))}
                                     </div>
                                 ) : (
-                                    <p className="text-xs text-[var(--accents-5)] italic">
-                                        {isHoliday(selectedDate) ? "Hari Libur" : "Tidak ada agenda kegiatan khusus pada tanggal ini."}
+                                    <p className="text-xs text-[var(--ink-muted)] italic">
+                                        {isHoliday(selectedDate)
+                                            ? "Hari Libur Nasional / Sekolah"
+                                            : "Tidak ada agenda kegiatan khusus pada tanggal ini."}
                                     </p>
                                 )}
-                            </div>
+                            </SectionCard>
                         )}
 
                         {/* Upcoming Events */}
-                        <div className="turbo-card p-4">
-                            <h3 className="font-semibold text-[var(--foreground)] mb-3 text-sm">
-                                Agenda Mendatang ({tahunAjaran})
-                            </h3>
-                            {upcomingEvents.length > 0 ? (
-                                <div className="space-y-2 text-xs max-h-64 overflow-y-auto">
-                                    {upcomingEvents.map((ev) => (
-                                        <div
+                        <SectionCard title={`Agenda Mendatang (${tahunAjaran})`}>
+                            {stats.upcomingPreview.length > 0 ? (
+                                <div className="space-y-2 text-xs max-h-64 overflow-y-auto pr-1">
+                                    {stats.upcomingPreview.map((ev) => (
+                                        <button
+                                            type="button"
                                             key={ev.id}
-                                            className={`p-2.5 border-l-2 pl-3 rounded-r bg-[var(--accents-1)] ${
-                                                ev.tipe === 'holiday' ? 'border-red-500' :
-                                                ev.tipe === 'exam' ? 'border-amber-500' :
-                                                ev.tipe === 'semester' ? 'border-emerald-500' :
-                                                'border-blue-500'
+                                            onClick={() => {
+                                                const ymd = toYMD(ev.tanggalMulai)
+                                                const [y, m] = ymd.split("-").map(Number)
+                                                if (y && m) {
+                                                    setCurrentYear(y)
+                                                    setCurrentMonth(m - 1)
+                                                    setSelectedDate(ymd)
+                                                }
+                                            }}
+                                            className={`w-full text-left p-2.5 border-l-[3px] pl-3 rounded-r-[10px] bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer ${
+                                                ev.tipe === "holiday"
+                                                    ? "border-l-rose-500"
+                                                    : ev.tipe === "exam"
+                                                        ? "border-l-amber-500"
+                                                        : ev.tipe === "semester"
+                                                            ? "border-l-teal-600"
+                                                            : "border-l-sky-600"
                                             }`}
                                         >
-                                            <p className="font-bold text-[var(--foreground)]">{ev.judul}</p>
-                                            <p className="text-[11px] text-[var(--accents-5)] mt-0.5">
-                                                {new Date(ev.tanggalMulai).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}
-                                                {ev.tanggalSelesai && ` s/d ${new Date(ev.tanggalSelesai).toLocaleDateString("id-ID", { day: "numeric", month: "long" })}`}
+                                            <p className="font-bold text-[var(--ink-primary)]">
+                                                {ev.judul}
                                             </p>
-                                        </div>
+                                            <p className="text-[11px] font-mono tabular-nums text-[var(--ink-muted)] mt-0.5">
+                                                {formatYMD(ev.tanggalMulai, {
+                                                    day: "numeric",
+                                                    month: "long",
+                                                    year: "numeric",
+                                                })}
+                                                {ev.tanggalSelesai &&
+                                                    ` s/d ${formatYMD(ev.tanggalSelesai, {
+                                                        day: "numeric",
+                                                        month: "long",
+                                                    })}`}
+                                            </p>
+                                        </button>
                                     ))}
                                 </div>
                             ) : (
-                                <p className="text-xs text-[var(--accents-5)]">Tidak ada agenda mendatang tersisa.</p>
+                                <EmptyState
+                                    compact
+                                    title="Tidak ada agenda mendatang"
+                                    description="Semua agenda pada tahun ajaran ini telah lewat atau belum dijadwalkan."
+                                />
                             )}
-                        </div>
+                        </SectionCard>
                     </div>
                 </div>
             )}
@@ -776,8 +1014,9 @@ export default function KalenderAkademikPage() {
                 open={pendingDeleteEventId !== null}
                 title="Hapus Agenda Kalender"
                 message="Apakah Anda yakin ingin menghapus agenda ini dari kalender akademik?"
-                confirmLabel="Hapus Agenda"
+                confirmLabel="Ya, Hapus Agenda"
                 variant="danger"
+                loading={deleting}
                 onConfirm={executeDeleteEvent}
                 onCancel={() => setPendingDeleteEventId(null)}
             />

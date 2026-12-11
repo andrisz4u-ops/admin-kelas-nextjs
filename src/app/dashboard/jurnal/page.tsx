@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { getMapelByKelas } from "@/lib/mapelConfig"
+import { getWIBDateParts } from "@/lib/dateUtils"
 import {
     Jurnal,
     SchoolSettings,
@@ -21,7 +22,15 @@ import {
 import { AutoFillScheduleModal } from "@/components/jurnal/AutoFillScheduleModal"
 import { JurnalModal } from "@/components/jurnal/JurnalModal"
 import { PrintPreviewModal } from "@/components/jurnal/PrintPreviewModal"
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
+import {
+    PageHeader,
+    SectionCard,
+    StatusBadge,
+    Button,
+    ConfirmDialog,
+    EmptyState,
+    TableSkeleton,
+} from "@/components/ui"
 
 export default function JurnalPage() {
     const { data: session } = useSession()
@@ -38,23 +47,32 @@ export default function JurnalPage() {
     const [totalSiswa, setTotalSiswa] = useState<number>(0)
     const [loading, setLoading] = useState(true)
     const [syncing, setSyncing] = useState(false)
+    const [togglingParafId, setTogglingParafId] = useState<string | null>(null)
+    const [deleting, setDeleting] = useState(false)
 
     // Guru Mapel setup & assigned subjects
     const userMapels = useMemo(() => {
         return session?.user?.mapelDiampu
-            ? session.user.mapelDiampu.split(",").map((m: string) => m.trim()).filter(Boolean)
+            ? session.user.mapelDiampu
+                  .split(",")
+                  .map((m: string) => m.trim())
+                  .filter(Boolean)
             : []
     }, [session?.user?.mapelDiampu])
     const defaultGuruMapel = userMapels[0] || "PAI"
 
     // Selector: 1-6 untuk Wali Kelas, atau kode Mapel (misal "PAI" / "AKPK") untuk Guru Mapel
     const [selectedViewKey, setSelectedViewKey] = useState<string>(
-        isGuruMapel ? defaultGuruMapel : (userKelas ? String(userKelas) : "1")
+        isGuruMapel ? defaultGuruMapel : userKelas ? String(userKelas) : "1"
     )
 
     const isModePAI = isGuruMapel || !["1", "2", "3", "4", "5", "6"].includes(selectedViewKey)
     const activeMapel = isModePAI
-        ? (isGuruMapel ? (userMapels.includes(selectedViewKey) ? selectedViewKey : defaultGuruMapel) : selectedViewKey)
+        ? isGuruMapel
+            ? userMapels.includes(selectedViewKey)
+                ? selectedViewKey
+                : defaultGuruMapel
+            : selectedViewKey
         : null
     const currentKelas = isModePAI ? 5 : Number(selectedViewKey)
 
@@ -63,10 +81,12 @@ export default function JurnalPage() {
     const [showAutoFillModal, setShowAutoFillModal] = useState(false)
     const [editingJurnal, setEditingJurnal] = useState<Jurnal | null>(null)
 
-    // Mode Tampilan: Default HARIAN
+    // Mode Tampilan: Default HARIAN (WIB-safe)
     const [viewMode, setViewMode] = useState<"HARIAN" | "BULANAN">("HARIAN")
     const [selectedDate, setSelectedDate] = useState<string>(() => getTodayYMD())
-    const [filterMonth, setFilterMonth] = useState<string>(new Date().getMonth().toString())
+    const [filterMonth, setFilterMonth] = useState<string>(() =>
+        getWIBDateParts().month.toString()
+    )
     const [searchQuery, setSearchQuery] = useState("")
 
     // School & Wali info
@@ -75,7 +95,8 @@ export default function JurnalPage() {
     const [myNip, setMyNip] = useState<string | null>(null)
 
     // Subjects for current class
-    const mapelList = isModePAI && activeMapel ? [activeMapel] : getMapelByKelas(currentKelas)
+    const mapelList =
+        isModePAI && activeMapel ? [activeMapel] : getMapelByKelas(currentKelas)
 
     // Cek query param ?kelas= dan lock kelas untuk wali kelas biasa
     useEffect(() => {
@@ -92,92 +113,118 @@ export default function JurnalPage() {
                         setSelectedViewKey(String(qKelas))
                         return
                     }
-                } else if (qKelas === "PAI" || qKelas === "AKPK" || userMapels.includes(qKelas)) {
+                } else if (
+                    qKelas === "PAI" ||
+                    qKelas === "AKPK" ||
+                    userMapels.includes(qKelas)
+                ) {
                     setSelectedViewKey(String(qKelas))
                     return
                 }
             }
         }
         if (isGuruMapel) {
-            setSelectedViewKey(prev => userMapels.includes(prev) ? prev : defaultGuruMapel)
+            setSelectedViewKey((prev) =>
+                userMapels.includes(prev) ? prev : defaultGuruMapel
+            )
         }
     }, [canSelectKelas, userKelas, isGuruMapel, defaultGuruMapel, userMapels])
 
-    // Load school settings, wali kelas
+    // Load school settings, wali kelas, account NIP
     useEffect(() => {
         fetch("/api/settings/school")
-            .then(res => res.json())
-            .then(data => setSchoolSettings(data))
-            .catch(() => { })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+                if (data) setSchoolSettings(data)
+            })
+            .catch(() => {})
 
         fetch("/api/settings/wali-kelas")
-            .then(res => res.json())
-            .then(data => setWaliKelasList(Array.isArray(data) ? data : []))
-            .catch(() => { })
+            .then((res) => (res.ok ? res.json() : []))
+            .then((data) => setWaliKelasList(Array.isArray(data) ? data : []))
+            .catch(() => {})
 
         fetch("/api/settings/my-account")
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
                 if (data?.nip) setMyNip(data.nip)
             })
-            .catch(() => { })
+            .catch(() => {})
     }, [])
 
     // Load total siswa
     useEffect(() => {
-        if (!isModePAI) {
-            fetch(`/api/siswa?kelas=${currentKelas}`)
-                .then(res => res.json())
-                .then(data => {
-                    if (Array.isArray(data)) {
-                        setTotalSiswa(data.length)
-                    }
-                })
-                .catch(() => { })
-        }
+        if (isModePAI) return
+        const controller = new AbortController()
+        fetch(`/api/siswa?kelas=${currentKelas}`, { signal: controller.signal })
+            .then((res) => (res.ok ? res.json() : []))
+            .then((data) => {
+                if (!controller.signal.aborted && Array.isArray(data)) {
+                    setTotalSiswa(data.length)
+                }
+            })
+            .catch(() => {})
+        return () => controller.abort()
     }, [currentKelas, isModePAI])
 
     // Fetch Jurnal
-    const fetchJurnal = useCallback(async () => {
-        try {
-            setLoading(true)
-            const url = isModePAI && activeMapel
-                ? `/api/jurnal?kelas=ALL&mapel=${encodeURIComponent(activeMapel)}`
-                : `/api/jurnal?kelas=${currentKelas}`
-            const res = await fetch(url)
-            const data = await res.json()
-            if (Array.isArray(data)) {
-                setJurnal(data)
-            } else {
-                setJurnal([])
+    const fetchJurnal = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                setLoading(true)
+                const url =
+                    isModePAI && activeMapel
+                        ? `/api/jurnal?kelas=ALL&mapel=${encodeURIComponent(activeMapel)}`
+                        : `/api/jurnal?kelas=${currentKelas}`
+                const res = await fetch(url, { signal })
+                if (signal?.aborted) return
+                if (!res.ok) {
+                    setJurnal([])
+                    toast.error("Gagal memuat agenda mengajar")
+                    return
+                }
+                const data = await res.json()
+                if (signal?.aborted) return
+                setJurnal(Array.isArray(data) ? data : [])
+            } catch (err) {
+                if (err instanceof DOMException && err.name === "AbortError") return
+                toast.error("Gagal memuat agenda mengajar")
+            } finally {
+                if (!signal?.aborted) setLoading(false)
             }
-        } catch {
-            toast.error("Gagal memuat agenda mengajar")
-        } finally {
-            setLoading(false)
-        }
-    }, [currentKelas, isModePAI, activeMapel])
+        },
+        [currentKelas, isModePAI, activeMapel]
+    )
 
     // Fetch Schedule (scoped to active semester to prevent 2x duplicates in Auto-Fill)
     const activeSemester = schoolSettings?.semesterAktif || 1
-    const fetchSchedule = useCallback(async () => {
-        try {
-            const url = isModePAI && activeMapel
-                ? `/api/jadwal?mapel=${encodeURIComponent(activeMapel)}&semester=${activeSemester}`
-                : `/api/jadwal?kelas=${currentKelas}&semester=${activeSemester}`
-            const res = await fetch(url)
-            if (res.ok) {
-                const data = await res.json()
-                if (Array.isArray(data)) {
-                    setSchedule(data)
+    const fetchSchedule = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                const url =
+                    isModePAI && activeMapel
+                        ? `/api/jadwal?mapel=${encodeURIComponent(activeMapel)}&semester=${activeSemester}`
+                        : `/api/jadwal?kelas=${currentKelas}&semester=${activeSemester}`
+                const res = await fetch(url, { signal })
+                if (signal?.aborted) return
+                if (res.ok) {
+                    const data = await res.json()
+                    if (!signal?.aborted && Array.isArray(data)) {
+                        setSchedule(data)
+                    }
                 }
+            } catch {
+                // ignore abort/network
             }
-        } catch { }
-    }, [currentKelas, isModePAI, activeMapel, activeSemester])
+        },
+        [currentKelas, isModePAI, activeMapel, activeSemester]
+    )
 
     useEffect(() => {
-        fetchJurnal()
-        fetchSchedule()
+        const controller = new AbortController()
+        fetchJurnal(controller.signal)
+        fetchSchedule(controller.signal)
+        return () => controller.abort()
     }, [fetchJurnal, fetchSchedule])
 
     const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
@@ -188,13 +235,14 @@ export default function JurnalPage() {
     }
 
     const executeDelete = async () => {
-        if (!pendingDeleteId) return
+        if (!pendingDeleteId || deleting) return
         const id = pendingDeleteId
-        setPendingDeleteId(null)
+        setDeleting(true)
         try {
             const res = await fetch(`/api/jurnal/${id}`, { method: "DELETE" })
             if (res.ok) {
                 toast.success("Catatan agenda berhasil dihapus")
+                setPendingDeleteId(null)
                 fetchJurnal()
             } else {
                 const err = await res.json().catch(() => null)
@@ -202,27 +250,38 @@ export default function JurnalPage() {
             }
         } catch {
             toast.error("Gagal menghapus")
+        } finally {
+            setDeleting(false)
         }
     }
 
     const handleToggleParaf = async (item: Jurnal) => {
+        if (isSupervisor || togglingParafId) return
         const newParaf = item.paraf === "✓" ? "-" : "✓"
+        setTogglingParafId(item.id)
         try {
             const res = await fetch(`/api/jurnal/${item.id}`, {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     ...item,
-                    tanggal: item.tanggal.split("T")[0],
-                    paraf: newParaf
-                })
+                    tanggal: getItemYMD(item.tanggal),
+                    paraf: newParaf,
+                }),
             })
             if (res.ok) {
-                setJurnal(prev => prev.map(j => j.id === item.id ? { ...j, paraf: newParaf } : j))
-                toast.success(newParaf === "✓" ? "Telah diparaf ✓" : "Paraf dibatalkan")
+                setJurnal((prev) =>
+                    prev.map((j) => (j.id === item.id ? { ...j, paraf: newParaf } : j))
+                )
+                toast.success(newParaf === "✓" ? "Telah diparaf" : "Paraf dibatalkan")
+            } else {
+                const err = await res.json().catch(() => null)
+                toast.error(err?.error || "Gagal memperbarui paraf")
             }
         } catch {
             toast.error("Gagal memperbarui paraf")
+        } finally {
+            setTogglingParafId(null)
         }
     }
 
@@ -237,49 +296,17 @@ export default function JurnalPage() {
         setSelectedDate(`${newY}-${newM}-${newD}`)
     }
 
-    // Tombol Sinkronkan dengan Presensi Siswa
-    const handleSyncPresensi = async () => {
-        setSyncing(true)
-        try {
-            const res = await fetch("/api/jurnal/sync", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    kelas: currentKelas,
-                    tanggal: selectedDate
-                })
-            })
-            const data = await res.json()
-            if (res.ok && data.success) {
-                const att = data.attendance
-                const absentSummary = att.siswaAbsenText ? ` (Tidak Hadir: ${att.siswaAbsenText})` : ""
-                toast.success(`✨ Presensi Tersinkron! Hadir: ${att.hadir}, Tdk Hadir: ${att.tdkHadir}${absentSummary}`)
-                fetchJurnal()
-            } else {
-                toast.error("Gagal mensinkronkan presensi")
-            }
-        } catch {
-            toast.error("Terjadi kesalahan sinkronisasi")
-        } finally {
-            setSyncing(false)
-        }
-    }
-
-    // Filtered data based on View Mode (HARIAN vs BULANAN)
+    // Filtered data based on View Mode (HARIAN vs BULANAN) — WIB/YMD safe
     const filteredJurnal = useMemo(() => {
         return jurnal
-            .filter(item => {
+            .filter((item) => {
+                const itemYMD = getItemYMD(item.tanggal)
                 if (viewMode === "HARIAN") {
-                    const itemYMD = getItemYMD(item.tanggal)
-                    if (itemYMD !== selectedDate) {
+                    if (itemYMD !== selectedDate) return false
+                } else if (filterMonth !== "ALL") {
+                    const monthPart = itemYMD.split("-")[1]
+                    if (!monthPart || parseInt(monthPart, 10) - 1 !== parseInt(filterMonth, 10)) {
                         return false
-                    }
-                } else {
-                    if (filterMonth !== "ALL") {
-                        const itemDate = new Date(item.tanggal)
-                        if (itemDate.getMonth() !== parseInt(filterMonth)) {
-                            return false
-                        }
                     }
                 }
 
@@ -296,18 +323,78 @@ export default function JurnalPage() {
             })
             .sort((a, b) => {
                 if (viewMode === "BULANAN") {
-                    const diff = new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
-                    if (diff !== 0) return diff
+                    const cmp = getItemYMD(a.tanggal).localeCompare(getItemYMD(b.tanggal))
+                    if (cmp !== 0) return cmp
                 }
                 return parseJamKeOrder(a.jamKe) - parseJamKeOrder(b.jamKe)
             })
     }, [jurnal, viewMode, selectedDate, filterMonth, searchQuery])
 
-    // Daftar tanggal yang memiliki catatan jurnal
+    // Tombol Sinkronkan dengan Presensi Siswa (fixed for guru_mapel / lintas kelas!)
+    const handleSyncPresensi = async () => {
+        if (syncing) return
+        const targetClasses = isModePAI
+            ? Array.from(
+                  new Set(
+                      filteredJurnal
+                          .map((j) => j.kelas)
+                          .filter((k): k is number => typeof k === "number" && k >= 1 && k <= 6)
+                  )
+              )
+            : [currentKelas]
+
+        if (targetClasses.length === 0) {
+            toast.error("Belum ada agenda pada tanggal ini untuk disinkronkan")
+            return
+        }
+
+        setSyncing(true)
+        try {
+            const results = await Promise.all(
+                targetClasses.map(async (k) => {
+                    const res = await fetch("/api/jurnal/sync", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ kelas: k, tanggal: selectedDate }),
+                    })
+                    const data = await res.json().catch(() => null)
+                    return { kelas: k, ok: res.ok && Boolean(data?.success), data }
+                })
+            )
+
+            const succeeded = results.filter((r) => r.ok)
+            if (succeeded.length === 0) {
+                toast.error("Gagal mensinkronkan presensi")
+                return
+            }
+
+            if (succeeded.length === 1 && !isModePAI) {
+                const att = succeeded[0].data.attendance
+                const absentSummary = att.siswaAbsenText
+                    ? ` (Tidak Hadir: ${att.siswaAbsenText})`
+                    : ""
+                toast.success(
+                    `Presensi tersinkron! Hadir: ${att.hadir}, Tdk Hadir: ${att.tdkHadir}${absentSummary}`
+                )
+            } else {
+                const syncedLabel = succeeded
+                    .map((r) => `Kelas ${toRoman(r.kelas)}`)
+                    .join(", ")
+                toast.success(`Presensi tersinkron untuk ${syncedLabel}`)
+            }
+            fetchJurnal()
+        } catch {
+            toast.error("Terjadi kesalahan sinkronisasi")
+        } finally {
+            setSyncing(false)
+        }
+    }
+
+    // Daftar tanggal yang memiliki catatan jurnal pada bulan terpilih
     const recordedDatesInMonth = useMemo(() => {
         const [currY, currM] = selectedDate.split("-").map(Number)
         const dateSet = new Set<string>()
-        jurnal.forEach(j => {
+        jurnal.forEach((j) => {
             const ymd = getItemYMD(j.tanggal)
             if (ymd) {
                 const [y, m] = ymd.split("-").map(Number)
@@ -320,14 +407,19 @@ export default function JurnalPage() {
     }, [jurnal, selectedDate])
 
     // Current Teacher Display
-    const currentWali = waliKelasList.find(w => w.kelas === currentKelas)
+    const currentWali = waliKelasList.find((w) => w.kelas === currentKelas)
     const teacherName = isModePAI
-        ? (isGuruMapel ? (session?.user?.name || "Guru Mata Pelajaran") : (session?.user?.name || (activeMapel ? `Guru ${activeMapel}` : "Guru Mata Pelajaran")))
-        : (currentWali?.nama || session?.user?.name || "Guru Kelas")
+        ? isGuruMapel
+            ? session?.user?.name || "Guru Mata Pelajaran"
+            : session?.user?.name ||
+              (activeMapel ? `Guru ${activeMapel}` : "Guru Mata Pelajaran")
+        : currentWali?.nama || session?.user?.name || "Guru Kelas"
     const subjectDisplayName = isModePAI
-        ? (activeMapel === "PAI"
+        ? activeMapel === "PAI"
             ? "Pendidikan Agama Islam dan Budi Pekerti (PAIBP)"
-            : (activeMapel === "AKPK" ? "Pendidikan Karakter (AKPK)" : `${activeMapel || "Mata Pelajaran"} (Lintas Kelas)`))
+            : activeMapel === "AKPK"
+                ? "Pendidikan Karakter (AKPK)"
+                : `${activeMapel || "Mata Pelajaran"} (Lintas Kelas)`
         : `Guru Kelas ${toRoman(currentKelas)} (Semua Mapel)`
 
     // Ringkasan Kehadiran Hari Ini
@@ -340,140 +432,164 @@ export default function JurnalPage() {
             s: first.jmlSakit || 0,
             i: first.jmlIzin || 0,
             a: first.jmlAlpha || 0,
-            siswaAbsen: first.siswaAbsen
+            siswaAbsen: first.siswaAbsen,
         }
     }, [filteredJurnal, totalSiswa])
 
     return (
-        <div className="space-y-5">
-            {/* Header */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div>
-                    <div className="flex items-center gap-2">
-                        <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">
-                            Agenda Mengajar Guru (Jurnal Harian)
-                        </h1>
+        <div className="space-y-6">
+            <PageHeader
+                eyebrow="Buku Agenda KBM"
+                title="Agenda Mengajar Guru"
+                description={
+                    isSupervisor
+                        ? "Pemantauan pelaksanaan agenda KBM harian guru dan kehadiran siswa"
+                        : "Jurnal harian pelaksanaan KBM, terintegrasi dengan jadwal pelajaran dan presensi siswa"
+                }
+                badge={
+                    <div className="flex flex-wrap items-center gap-1.5">
                         {isSupervisor && (
-                            <span className="px-2.5 py-0.5 rounded text-xs bg-purple-100 text-purple-700 font-semibold border border-purple-200">
+                            <StatusBadge tone="purple" dot>
                                 Mode Supervisi
-                            </span>
+                            </StatusBadge>
+                        )}
+                        {isModePAI && activeMapel && (
+                            <StatusBadge tone="brand" dot>
+                                Lintas Kelas • {activeMapel}
+                            </StatusBadge>
                         )}
                     </div>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">
-                        {isSupervisor
-                            ? "Pemantauan pelaksanaan agenda KBM harian guru dan kehadiran siswa"
-                            : "Buku agenda harian pelaksanaan KBM per hari, terintegrasi otomatis dengan jadwal dan presensi siswa"}
-                    </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                    {/* Class / Subject Mode Selector */}
-                    {canSelectKelas ? (
-                        <div className="relative">
+                }
+                actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                        {canSelectKelas ? (
                             <select
+                                aria-label="Pilih kelas atau mode guru mapel"
                                 value={selectedViewKey}
                                 onChange={(e) => setSelectedViewKey(e.target.value)}
-                                className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm font-semibold text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none shadow-sm"
+                                className="input-field !w-auto h-[38px] font-semibold cursor-pointer"
                             >
-                                {!isGuruMapel && [1, 2, 3, 4, 5, 6].map((k) => (
-                                    <option key={k} value={String(k)}>Kelas {toRoman(k)} ({k})</option>
-                                ))}
+                                {!isGuruMapel &&
+                                    [1, 2, 3, 4, 5, 6].map((k) => (
+                                        <option key={k} value={String(k)}>
+                                            Kelas {toRoman(k)} ({k})
+                                        </option>
+                                    ))}
                                 {!isGuruMapel && (
                                     <>
-                                        <option value="PAI">🕌 Guru Mapel: PAI & BP (Lintas Kelas)</option>
-                                        <option value="AKPK">📘 Guru Mapel: AKPK (Lintas Kelas)</option>
+                                        <option value="PAI">Guru Mapel: PAI & BP (Lintas Kelas)</option>
+                                        <option value="AKPK">Guru Mapel: AKPK (Lintas Kelas)</option>
                                     </>
                                 )}
-                                {isGuruMapel && (
-                                    userMapels.length > 0 ? (
-                                        userMapels.map(m => (
-                                            <option key={m} value={m}>📖 Guru Mapel: {m} (Lintas Kelas)</option>
+                                {isGuruMapel &&
+                                    (userMapels.length > 0 ? (
+                                        userMapels.map((m) => (
+                                            <option key={m} value={m}>
+                                                Guru Mapel: {m} (Lintas Kelas)
+                                            </option>
                                         ))
                                     ) : (
-                                        <option value={defaultGuruMapel}>📖 Guru Mapel: {defaultGuruMapel} (Lintas Kelas)</option>
-                                    )
-                                )}
+                                        <option value={defaultGuruMapel}>
+                                            Guru Mapel: {defaultGuruMapel} (Lintas Kelas)
+                                        </option>
+                                    ))}
                             </select>
-                            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
-                                <svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                            </div>
-                        </div>
-                    ) : (
-                        <span className="h-9 px-3 flex items-center bg-[var(--accents-2)] border border-[var(--border)] rounded-md text-sm font-semibold text-[var(--foreground)]">
-                            {isModePAI ? `Guru Mapel: ${activeMapel}` : `Kelas ${toRoman(currentKelas)}`}
-                        </span>
-                    )}
+                        ) : (
+                            <StatusBadge tone="brand" size="md">
+                                {isModePAI
+                                    ? `Guru Mapel: ${activeMapel}`
+                                    : `Kelas ${toRoman(currentKelas)}`}
+                            </StatusBadge>
+                        )}
 
-                    {/* Tombol Isi Otomatis dari Jadwal - sembunyikan untuk Supervisor (Pengawas & Kepsek) */}
-                    {!isSupervisor && (
-                        <button
-                            onClick={() => setShowAutoFillModal(true)}
-                            className="h-9 px-3.5 bg-purple-600 text-white rounded-md text-sm font-medium hover:bg-purple-700 transition-colors flex items-center gap-2 shadow-sm"
-                            title="Isi Otomatis Agenda Hari Ini Berdasarkan Jadwal Pelajaran"
+                        {!isSupervisor && (
+                            <Button
+                                variant="secondary"
+                                onClick={() => setShowAutoFillModal(true)}
+                                title="Isi Otomatis Agenda Hari Ini Berdasarkan Jadwal Pelajaran"
+                                icon={
+                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                                    </svg>
+                                }
+                            >
+                                Isi dari Jadwal
+                            </Button>
+                        )}
+
+                        <Button
+                            variant="outline"
+                            onClick={() => setShowPrintModal(true)}
+                            title="Cetak Format Agenda Mengajar Guru (1 Lembar Per Hari)"
+                            icon={
+                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <polyline points="6 9 6 2 18 2 18 9" />
+                                    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                                    <rect x="6" y="14" width="12" height="8" />
+                                </svg>
+                            }
                         >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                            </svg>
-                            <span>Isi dari Jadwal</span>
-                        </button>
-                    )}
+                            Cetak / Ekspor
+                        </Button>
 
-                    {/* Tombol Cetak / Print Per Hari (1 Lembar) */}
-                    <button
-                        onClick={() => setShowPrintModal(true)}
-                        className="h-9 px-3.5 bg-blue-600 text-white rounded-md text-sm font-medium hover:bg-blue-700 transition-colors flex items-center gap-2 shadow-sm"
-                        title="Cetak Format Agenda Mengajar Guru (1 Lembar Per Hari)"
-                    >
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <polyline points="6 9 6 2 18 2 18 9"></polyline>
-                            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-                            <rect x="6" y="14" width="12" height="8"></rect>
-                        </svg>
-                        Cetak Agenda
-                    </button>
+                        {!isSupervisor && (
+                            <Button
+                                variant="primary"
+                                onClick={() => {
+                                    setEditingJurnal(null)
+                                    setShowModal(true)
+                                }}
+                                icon={
+                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                                    </svg>
+                                }
+                            >
+                                Tambah Agenda
+                            </Button>
+                        )}
+                    </div>
+                }
+            />
 
-                    {/* Tombol Tambah Catatan Manual - sembunyikan untuk Supervisor (Pengawas & Kepsek) */}
-                    {!isSupervisor && (
-                        <button
-                            onClick={() => { setEditingJurnal(null); setShowModal(true) }}
-                            className="h-9 px-4 bg-black text-white rounded-md text-sm font-medium hover:bg-gray-800 transition-colors flex items-center gap-2 shadow-sm"
-                        >
-                            <svg width="13" height="13" viewBox="0 0 12 12" fill="none">
-                                <path d="M6 2.5V9.5M2.5 6H9.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                            Tambah Agenda
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {/* Information Card - Persis Header Format Gambar */}
-            <div className="turbo-card p-4 sm:p-5 bg-gradient-to-r from-blue-50/60 to-white">
+            {/* Official Teacher Header Card */}
+            <div className="surface-card p-4 sm:p-5 border-l-4 border-l-[var(--brand-primary)]">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
                     <div className="space-y-1.5">
-                        <div className="flex">
-                            <span className="w-36 text-gray-500 font-medium">Nama Guru</span>
-                            <span className="font-semibold text-gray-900">: {teacherName}</span>
+                        <div className="flex gap-2">
+                            <span className="w-36 text-[var(--ink-muted)] font-medium shrink-0">
+                                Nama Guru
+                            </span>
+                            <span className="font-semibold text-[var(--ink-primary)]">
+                                : {teacherName}
+                            </span>
                         </div>
-                        <div className="flex">
-                            <span className="w-36 text-gray-500 font-medium">Nama Sekolah</span>
-                            <span className="font-semibold text-gray-900">: {schoolSettings?.namaSekolah || "SD Negeri 2 Nangerang"}</span>
+                        <div className="flex gap-2">
+                            <span className="w-36 text-[var(--ink-muted)] font-medium shrink-0">
+                                Nama Sekolah
+                            </span>
+                            <span className="font-semibold text-[var(--ink-primary)]">
+                                : {schoolSettings?.namaSekolah || "SD Negeri 2 Nangerang"}
+                            </span>
                         </div>
                     </div>
                     <div className="space-y-1.5">
-                        <div className="flex">
-                            <span className="w-36 text-gray-500 font-medium">
+                        <div className="flex gap-2">
+                            <span className="w-36 text-[var(--ink-muted)] font-medium shrink-0">
                                 {isModePAI ? "Mata Pelajaran" : "Kelas"}
                             </span>
-                            <span className="font-semibold text-gray-900">
-                                : {isModePAI ? subjectDisplayName : `${getKelasWord(currentKelas)} (${toRoman(currentKelas)})`}
+                            <span className="font-semibold text-[var(--ink-primary)]">
+                                :{" "}
+                                {isModePAI
+                                    ? subjectDisplayName
+                                    : `${getKelasWord(currentKelas)} (${toRoman(currentKelas)})`}
                             </span>
                         </div>
-                        <div className="flex">
-                            <span className="w-36 text-gray-500 font-medium">
+                        <div className="flex gap-2">
+                            <span className="w-36 text-[var(--ink-muted)] font-medium shrink-0">
                                 {isModePAI ? "Cakupan Mengajar" : "Total Siswa Aktif"}
                             </span>
-                            <span className="font-semibold text-blue-700">
+                            <span className="font-semibold text-[var(--brand-primary)] tabular-nums">
                                 : {isModePAI ? "Lintas Kelas (I s.d. VI)" : `${totalSiswa} Siswa`}
                             </span>
                         </div>
@@ -481,111 +597,122 @@ export default function JurnalPage() {
                 </div>
             </div>
 
-            {/* TOOLBAR FILTER, MODE NAVIGASI & SINKRONISASI PRESENSI */}
-            <div className="turbo-card p-3.5 space-y-3">
+            {/* Filter Toolbar */}
+            <div className="surface-card p-4 space-y-3">
                 <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
                     {/* Mode Toggle: Per Hari vs Bulanan */}
-                    <div className="flex items-center gap-2">
-                        <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-100 text-xs font-semibold">
-                            <button
-                                type="button"
-                                onClick={() => setViewMode("HARIAN")}
-                                className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${viewMode === "HARIAN"
-                                    ? "bg-white text-blue-700 shadow-xs font-bold"
-                                    : "text-gray-600 hover:text-gray-900"
-                                    }`}
-                            >
-                                <span>📅</span>
-                                <span>Per Hari (Harian)</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setViewMode("BULANAN")}
-                                className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${viewMode === "BULANAN"
-                                    ? "bg-white text-blue-700 shadow-xs font-bold"
-                                    : "text-gray-600 hover:text-gray-900"
-                                    }`}
-                            >
-                                <span>🗓️</span>
-                                <span>Semua Bulan</span>
-                            </button>
-                        </div>
+                    <div className="inline-flex rounded-[10px] border border-[var(--border-strong)] bg-slate-50 p-0.5 self-start">
+                        <button
+                            type="button"
+                            onClick={() => setViewMode("HARIAN")}
+                            className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
+                                viewMode === "HARIAN"
+                                    ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                    : "text-[var(--ink-secondary)] hover:bg-slate-200/60"
+                            }`}
+                        >
+                            Per Hari (Harian)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setViewMode("BULANAN")}
+                            className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
+                                viewMode === "BULANAN"
+                                    ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                    : "text-[var(--ink-secondary)] hover:bg-slate-200/60"
+                            }`}
+                        >
+                            Semua Bulan
+                        </button>
                     </div>
 
-                    {/* Navigasi Tanggal / Bulan */}
+                    {/* Navigasi Tanggal / Bulan & Search */}
                     <div className="flex flex-wrap items-center gap-2">
                         {viewMode === "HARIAN" ? (
-                            <div className="flex items-center gap-1.5 bg-gray-50 p-1 rounded-lg border border-gray-200">
+                            <div className="flex items-center gap-1.5 bg-slate-50 p-1 rounded-[10px] border border-[var(--border-subtle)]">
                                 <button
                                     type="button"
+                                    aria-label="Hari sebelumnya"
                                     onClick={() => handleShiftDate(-1)}
-                                    className="w-8 h-8 flex items-center justify-center rounded bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 font-bold transition-colors"
+                                    className="w-8 h-8 flex items-center justify-center rounded-[8px] bg-white hover:bg-slate-100 border border-[var(--border-subtle)] text-[var(--ink-secondary)] cursor-pointer transition-colors"
                                     title="Hari Sebelumnya"
                                 >
-                                    ◀
+                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                                    </svg>
                                 </button>
                                 <input
                                     type="date"
+                                    aria-label="Tanggal agenda"
                                     value={selectedDate}
                                     onChange={(e) => setSelectedDate(e.target.value)}
-                                    className="h-8 px-2.5 bg-white border border-gray-300 rounded text-xs font-bold text-gray-900 outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 px-2.5 bg-white border border-[var(--border-strong)] rounded-[8px] text-xs font-mono font-semibold tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--brand-primary)]"
                                 />
                                 <button
                                     type="button"
+                                    aria-label="Hari berikutnya"
                                     onClick={() => handleShiftDate(1)}
-                                    className="w-8 h-8 flex items-center justify-center rounded bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 font-bold transition-colors"
+                                    className="w-8 h-8 flex items-center justify-center rounded-[8px] bg-white hover:bg-slate-100 border border-[var(--border-subtle)] text-[var(--ink-secondary)] cursor-pointer transition-colors"
                                     title="Hari Berikutnya"
                                 >
-                                    ▶
+                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                                    </svg>
                                 </button>
-                                <button
-                                    type="button"
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
                                     onClick={() => setSelectedDate(getTodayYMD())}
-                                    className="h-8 px-2.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 text-xs font-semibold transition-colors"
                                 >
                                     Hari Ini
-                                </button>
+                                </Button>
                             </div>
                         ) : (
                             <div className="flex items-center gap-2">
-                                <span className="text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                                <span className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">
                                     Bulan:
                                 </span>
-                                <div className="relative">
-                                    <select
-                                        value={filterMonth}
-                                        onChange={(e) => setFilterMonth(e.target.value)}
-                                        className="h-8.5 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-xs font-bold text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none shadow-sm"
-                                    >
-                                        <option value="ALL">Semua Bulan</option>
-                                        {MONTH_NAMES.map((name, idx) => (
-                                            <option key={idx} value={idx.toString()}>{name.toUpperCase()}</option>
-                                        ))}
-                                    </select>
-                                    <div className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
-                                        <svg width="8" height="5" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                                    </div>
-                                </div>
+                                <select
+                                    aria-label="Filter bulan"
+                                    value={filterMonth}
+                                    onChange={(e) => setFilterMonth(e.target.value)}
+                                    className="input-field !w-auto h-[36px] text-xs font-semibold cursor-pointer"
+                                >
+                                    <option value="ALL">Semua Bulan</option>
+                                    {MONTH_NAMES.map((name, idx) => (
+                                        <option key={idx} value={idx.toString()}>
+                                            {name}
+                                        </option>
+                                    ))}
+                                </select>
                             </div>
                         )}
 
                         {/* Search Input */}
-                        <div className="relative sm:w-56">
+                        <div className="relative sm:w-60">
                             <input
                                 type="text"
-                                placeholder="Cari mapel / materi / nama absen..."
+                                placeholder="Cari mapel / materi / absen..."
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
-                                className="w-full h-8.5 pl-8 pr-3 bg-white border border-[var(--border)] rounded-md text-xs text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black shadow-sm"
+                                className="input-field h-[36px] !pl-8 !pr-7 text-xs"
                             />
-                            <svg className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--accents-4)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <circle cx="11" cy="11" r="8"></circle>
-                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            <svg
+                                className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] pointer-events-none"
+                                fill="none"
+                                stroke="currentColor"
+                                viewBox="0 0 24 24"
+                                strokeWidth={2}
+                            >
+                                <circle cx="11" cy="11" r="8" />
+                                <line x1="21" y1="21" x2="16.65" y2="16.65" />
                             </svg>
                             {searchQuery && (
                                 <button
+                                    type="button"
+                                    aria-label="Hapus pencarian"
                                     onClick={() => setSearchQuery("")}
-                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[var(--accents-4)] hover:text-black"
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                                 >
                                     ✕
                                 </button>
@@ -596,46 +723,49 @@ export default function JurnalPage() {
 
                 {/* Sub-bar Tanggal & Sinkronisasi Presensi */}
                 {viewMode === "HARIAN" && (
-                    <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
                         <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-bold text-gray-900 bg-blue-100 text-blue-900 px-2.5 py-1 rounded-md">
-                                📌 {formatDateFull(selectedDate)}
-                            </span>
-                            <span className="text-gray-500 font-medium">
-                                ({filteredJurnal.length} Pelajaran)
+                            <StatusBadge tone="brand" size="md">
+                                {formatDateFull(selectedDate)}
+                            </StatusBadge>
+                            <span className="text-[var(--ink-muted)] font-medium font-mono tabular-nums">
+                                ({filteredJurnal.length} sesi)
                             </span>
 
-                            {/* Status Presensi & Tombol Sinkron */}
-                            {!isModePAI && (
-                                <div className="flex items-center gap-1.5 ml-1">
-                                    {!isSupervisor && (
-                                        <button
-                                            type="button"
-                                            onClick={handleSyncPresensi}
-                                            disabled={syncing}
-                                            className="px-2.5 py-1 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold hover:bg-emerald-100 transition-colors flex items-center gap-1 shadow-2xs"
-                                            title="Sinkronkan data kehadiran siswa dari modul Presensi / Daftar Hadir"
-                                        >
-                                            <span className={syncing ? "animate-spin" : ""}>🔄</span>
-                                            <span>{syncing ? "Sinkronisasi..." : "Sinkron Presensi"}</span>
-                                        </button>
-                                    )}
+                            {!isSupervisor && (!isModePAI || filteredJurnal.length > 0) && (
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={handleSyncPresensi}
+                                    loading={syncing}
+                                    title="Sinkronkan data kehadiran siswa dari modul Presensi / Daftar Hadir"
+                                    icon={
+                                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                        </svg>
+                                    }
+                                >
+                                    {syncing ? "Sinkronisasi..." : "Sinkron Presensi"}
+                                </Button>
+                            )}
 
-                                    {dailyAttendanceSummary && (
-                                        <span className="text-[11px] text-gray-600 bg-gray-100 px-2 py-0.5 rounded font-medium">
-                                            Hadir: <strong className="text-emerald-700">{dailyAttendanceSummary.hadir}</strong> • Tdk Hadir: <strong className="text-red-700">{dailyAttendanceSummary.tdkHadir}</strong>
-                                            {dailyAttendanceSummary.tdkHadir > 0 && ` (S: ${dailyAttendanceSummary.s}, I: ${dailyAttendanceSummary.i}, A: ${dailyAttendanceSummary.a})`}
-                                        </span>
-                                    )}
-                                </div>
+                            {!isModePAI && dailyAttendanceSummary && (
+                                <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)] bg-slate-100 px-2.5 py-1 rounded-full font-mono tabular-nums">
+                                    Hadir: <strong className="text-teal-700">{dailyAttendanceSummary.hadir}</strong> • Tdk Hadir:{" "}
+                                    <strong className="text-rose-700">{dailyAttendanceSummary.tdkHadir}</strong>
+                                    {dailyAttendanceSummary.tdkHadir > 0 &&
+                                        ` (S:${dailyAttendanceSummary.s} I:${dailyAttendanceSummary.i} A:${dailyAttendanceSummary.a})`}
+                                </span>
                             )}
                         </div>
 
                         {/* Quick Date Pills */}
                         {recordedDatesInMonth.length > 0 && (
                             <div className="flex items-center gap-1 overflow-x-auto max-w-full py-0.5">
-                                <span className="text-[11px] text-gray-500 mr-1 font-medium whitespace-nowrap">Riwayat:</span>
-                                {recordedDatesInMonth.map(dStr => {
+                                <span className="text-[11px] text-[var(--ink-muted)] mr-1 font-medium whitespace-nowrap">
+                                    Riwayat:
+                                </span>
+                                {recordedDatesInMonth.map((dStr) => {
                                     const dayNum = dStr.split("-")[2]
                                     const isCurrent = dStr === selectedDate
                                     return (
@@ -643,10 +773,11 @@ export default function JurnalPage() {
                                             key={dStr}
                                             type="button"
                                             onClick={() => setSelectedDate(dStr)}
-                                            className={`px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap transition-colors ${isCurrent
-                                                ? "bg-blue-600 text-white shadow-2xs"
-                                                : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                                                }`}
+                                            className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                                                isCurrent
+                                                    ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                                    : "bg-slate-100 text-[var(--ink-secondary)] hover:bg-slate-200"
+                                            }`}
                                         >
                                             Tgl {dayNum}
                                         </button>
@@ -658,191 +789,239 @@ export default function JurnalPage() {
                 )}
             </div>
 
-            {/* TABEL AGENDA MENGAJAR GURU (PERSIS FORMAT GAMBAR DENGAN NAMA SISWA ABSEN) */}
-            <div className="turbo-card overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left border-collapse">
-                        <thead>
-                            <tr className="bg-[#dae3f3] text-gray-900 border-b border-gray-300 font-bold text-center">
-                                <th rowSpan={2} className="border border-gray-400 px-2.5 py-2.5 w-10">NO</th>
-                                {viewMode !== "HARIAN" && (
-                                    <th rowSpan={2} className="border border-gray-400 px-3 py-2.5 w-28">HARI/TGL</th>
-                                )}
-                                <th rowSpan={2} className="border border-gray-400 px-2.5 py-2.5 w-24">JAM PELAJARAN</th>
-                                {isModePAI && (
-                                    <th rowSpan={2} className="border border-gray-400 px-2 py-2.5 w-14">KELAS</th>
-                                )}
-                                <th rowSpan={2} className="border border-gray-400 px-3 py-2.5 text-left w-36">MATA PELAJARAN</th>
-                                <th rowSpan={2} className="border border-gray-400 px-3 py-2.5 text-left min-w-[200px]">MATERI AJAR</th>
-                                <th colSpan={3} className="border border-gray-400 px-2 py-1">KEHADIRAN SISWA</th>
-                                <th rowSpan={2} className="border border-gray-400 px-2 py-2.5 w-16">JML HADIR</th>
-                                <th rowSpan={2} className="border border-gray-400 px-2 py-2.5 w-16">JML TDK HADIR</th>
-                                <th rowSpan={2} className="border border-gray-400 px-3 py-2.5 min-w-[160px] text-left">KET</th>
-                                <th rowSpan={2} className="border border-gray-400 px-2 py-2.5 w-14">PARAF</th>
-                                {!isSupervisor && (
-                                    <th rowSpan={2} className="border border-gray-400 px-2 py-2.5 w-20 no-print">AKSI</th>
-                                )}
-                            </tr>
-                            <tr className="bg-[#dae3f3] text-gray-900 border-b border-gray-300 font-bold text-center">
-                                <th className="border border-gray-400 px-2 py-1 w-9 text-amber-900">S</th>
-                                <th className="border border-gray-400 px-2 py-1 w-9 text-blue-900">I</th>
-                                <th className="border border-gray-400 px-2 py-1 w-9 text-red-900">A</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {loading ? (
-                                <tr>
-                                    <td colSpan={(viewMode === "HARIAN" ? (isModePAI ? 13 : 12) : (isModePAI ? 14 : 13)) - (isSupervisor ? 1 : 0)} className="text-center py-10 text-gray-500">
-                                        Memuat data agenda mengajar...
-                                    </td>
+            {/* Tabel Agenda Mengajar */}
+            <SectionCard
+                title={
+                    viewMode === "HARIAN"
+                        ? `Agenda Mengajar — ${formatDateFull(selectedDate)}`
+                        : `Agenda Mengajar — ${filterMonth === "ALL" ? "Semua Bulan" : MONTH_NAMES[parseInt(filterMonth, 10)]}`
+                }
+                description="Klik tanda paraf untuk memverifikasi pelaksanaan pembelajaran per jam pelajaran"
+                noPadding
+            >
+                {loading ? (
+                    <div className="p-4">
+                        <TableSkeleton rows={6} cols={8} />
+                    </div>
+                ) : filteredJurnal.length === 0 ? (
+                    <EmptyState
+                        title={`Belum ada agenda mengajar pada ${
+                            viewMode === "HARIAN" ? formatDateFull(selectedDate) : "periode ini"
+                        }`}
+                        description={
+                            isSupervisor
+                                ? "Guru belum menginput agenda mengajar pada periode ini."
+                                : 'Gunakan tombol "Isi dari Jadwal" untuk memasukkan mata pelajaran beserta data presensi siswa secara otomatis.'
+                        }
+                        action={
+                            !isSupervisor ? (
+                                <Button
+                                    variant="primary"
+                                    onClick={() => setShowAutoFillModal(true)}
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                                        </svg>
+                                    }
+                                >
+                                    Isi Otomatis dari Jadwal
+                                </Button>
+                            ) : undefined
+                        }
+                    />
+                ) : (
+                    <div className="overflow-x-auto max-h-[68vh]">
+                        <table className="w-full text-xs text-left border-collapse">
+                            <thead className="sticky top-0 z-10">
+                                <tr className="bg-[var(--brand-soft)] text-[var(--ink-primary)] font-bold text-center border-b border-[#c9ddea]">
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-2.5 py-2.5 w-10">
+                                        NO
+                                    </th>
+                                    {viewMode !== "HARIAN" && (
+                                        <th rowSpan={2} className="border-r border-[#c9ddea] px-3 py-2.5 w-32">
+                                            HARI / TGL
+                                        </th>
+                                    )}
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-2.5 py-2.5 w-24">
+                                        JAM KE
+                                    </th>
+                                    {isModePAI && (
+                                        <th rowSpan={2} className="border-r border-[#c9ddea] px-2 py-2.5 w-14">
+                                            KLS
+                                        </th>
+                                    )}
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-3 py-2.5 text-left w-36">
+                                        MATA PELAJARAN
+                                    </th>
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-3 py-2.5 text-left min-w-[220px]">
+                                        MATERI AJAR
+                                    </th>
+                                    <th colSpan={3} className="border-r border-b border-[#c9ddea] px-2 py-1">
+                                        KEHADIRAN
+                                    </th>
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-2 py-2.5 w-14">
+                                        HADIR
+                                    </th>
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-2 py-2.5 w-16">
+                                        TDK HDR
+                                    </th>
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-3 py-2.5 min-w-[170px] text-left">
+                                        KETERANGAN
+                                    </th>
+                                    <th rowSpan={2} className="border-r border-[#c9ddea] px-2 py-2.5 w-14">
+                                        PARAF
+                                    </th>
+                                    {!isSupervisor && (
+                                        <th rowSpan={2} className="px-2 py-2.5 w-20 no-print">
+                                            AKSI
+                                        </th>
+                                    )}
                                 </tr>
-                            ) : filteredJurnal.length === 0 ? (
-                                <tr>
-                                    <td colSpan={(viewMode === "HARIAN" ? (isModePAI ? 13 : 12) : (isModePAI ? 14 : 13)) - (isSupervisor ? 1 : 0)} className="text-center py-12 text-gray-500">
-                                        <div className="flex flex-col items-center justify-center max-w-md mx-auto">
-                                            <span className="text-4xl mb-2">📋</span>
-                                            <p className="font-semibold text-gray-900 text-sm">
-                                                Belum ada agenda mengajar pada {viewMode === "HARIAN" ? formatDateFull(selectedDate) : "periode ini"}
-                                            </p>
-                                            <p className="text-xs text-gray-500 mt-1 mb-3 text-center">
-                                                {isSupervisor
-                                                    ? "Guru kelas belum menginput agenda mengajar pada tanggal ini."
-                                                    : 'Klik tombol "Isi dari Jadwal" untuk memasukkan mata pelajaran hari ini beserta data absensi siswa secara otomatis.'}
-                                            </p>
-                                            {!isSupervisor && (
-                                                <button
-                                                    onClick={() => setShowAutoFillModal(true)}
-                                                    className="px-4 py-2 bg-purple-600 text-white rounded-md text-xs font-semibold hover:bg-purple-700 transition-colors flex items-center gap-2 shadow-sm"
-                                                >
-                                                    <span>⚡</span>
-                                                    <span>Isi Otomatis dari Jadwal Hari Ini</span>
-                                                </button>
-                                            )}
-                                        </div>
-                                    </td>
+                                <tr className="bg-[var(--brand-soft)] text-[var(--ink-primary)] font-bold text-center border-b border-[#c9ddea]">
+                                    <th className="border-r border-[#c9ddea] px-2 py-1 w-9 text-amber-800">S</th>
+                                    <th className="border-r border-[#c9ddea] px-2 py-1 w-9 text-sky-800">I</th>
+                                    <th className="border-r border-[#c9ddea] px-2 py-1 w-9 text-rose-800">A</th>
                                 </tr>
-                            ) : (
-                                filteredJurnal.map((item, idx) => {
+                            </thead>
+                            <tbody className="divide-y divide-[var(--border-subtle)] bg-white">
+                                {filteredJurnal.map((item, idx) => {
                                     const s = item.jmlSakit || 0
                                     const i = item.jmlIzin || 0
                                     const a = item.jmlAlpha || 0
-                                    const tdkHadir = item.jmlTdkHadir !== undefined && item.jmlTdkHadir !== null ? item.jmlTdkHadir : (s + i + a)
-                                    const hadir = item.jmlHadir !== undefined && item.jmlHadir !== null ? item.jmlHadir : Math.max(0, totalSiswa - tdkHadir)
+                                    const tdkHadir =
+                                        item.jmlTdkHadir !== undefined && item.jmlTdkHadir !== null
+                                            ? item.jmlTdkHadir
+                                            : s + i + a
+                                    const hadir =
+                                        item.jmlHadir !== undefined && item.jmlHadir !== null
+                                            ? item.jmlHadir
+                                            : Math.max(0, totalSiswa - tdkHadir)
 
                                     return (
-                                        <tr key={item.id} className="hover:bg-blue-50/40 transition-colors align-top">
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-medium">
+                                        <tr
+                                            key={item.id}
+                                            className="hover:bg-slate-50/90 transition-colors align-top"
+                                        >
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono tabular-nums text-[var(--ink-muted)]">
                                                 {idx + 1}
                                             </td>
                                             {viewMode !== "HARIAN" && (
-                                                <td className="border border-gray-300 px-3 py-2.5 text-center whitespace-nowrap font-medium text-gray-900">
+                                                <td className="border-r border-[var(--border-subtle)] px-3 py-2.5 text-center whitespace-nowrap font-mono tabular-nums text-[var(--ink-secondary)]">
                                                     {formatDateShort(item.tanggal)}
                                                 </td>
                                             )}
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-semibold text-blue-900 whitespace-nowrap">
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono font-semibold text-[var(--brand-primary)] whitespace-nowrap tabular-nums">
                                                 {item.jamKe}
                                             </td>
                                             {isModePAI && (
-                                                <td className="border border-gray-300 px-2 py-2.5 text-center font-bold text-gray-800">
+                                                <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-bold text-[var(--ink-primary)]">
                                                     {toRoman(item.kelas || currentKelas)}
                                                 </td>
                                             )}
-                                            {/* KOLOM MATA PELAJARAN */}
-                                            <td className="border border-gray-300 px-3 py-2.5 font-bold text-gray-900 text-xs">
+                                            <td className="border-r border-[var(--border-subtle)] px-3 py-2.5 font-semibold text-[var(--ink-primary)]">
                                                 {item.mapel}
                                             </td>
-                                            {/* KOLOM MATERI AJAR */}
-                                            <td className="border border-gray-300 px-3 py-2.5 text-gray-700 text-[11px] leading-relaxed">
+                                            <td className="border-r border-[var(--border-subtle)] px-3 py-2.5 text-[var(--ink-secondary)] leading-relaxed">
                                                 {item.materi}
                                             </td>
-                                            {/* S / I / A */}
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-semibold text-amber-900">
-                                                {s > 0 ? s : "-"}
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono font-semibold tabular-nums text-amber-700">
+                                                {s > 0 ? s : "—"}
                                             </td>
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-semibold text-blue-900">
-                                                {i > 0 ? i : "-"}
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono font-semibold tabular-nums text-sky-700">
+                                                {i > 0 ? i : "—"}
                                             </td>
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-semibold text-red-900">
-                                                {a > 0 ? a : "-"}
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono font-semibold tabular-nums text-rose-700">
+                                                {a > 0 ? a : "—"}
                                             </td>
-                                            {/* JML HADIR & TDK HADIR */}
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-bold text-emerald-800">
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono font-bold tabular-nums text-teal-700">
                                                 {hadir}
                                             </td>
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center font-bold text-red-700">
-                                                {tdkHadir > 0 ? tdkHadir : "-"}
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center font-mono font-bold tabular-nums text-rose-700">
+                                                {tdkHadir > 0 ? tdkHadir : "—"}
                                             </td>
-                                            {/* KOLOM KET: BERISI NAMA SISWA SAKIT/IJIN/ALFA */}
-                                            <td className="border border-gray-300 px-2.5 py-2.5 text-[11px]">
+                                            <td className="border-r border-[var(--border-subtle)] px-2.5 py-2.5 text-[11px]">
                                                 {item.siswaAbsen ? (
-                                                    <div>
-                                                        <div className="text-red-900 font-semibold leading-snug">
+                                                    <div className="space-y-1">
+                                                        <div className="text-rose-800 font-semibold leading-snug">
                                                             {item.siswaAbsen}
                                                         </div>
                                                         {item.catatan && (
-                                                            <div className="text-[10.5px] text-blue-800 bg-blue-50/70 rounded px-1.5 py-0.5 mt-1 border border-blue-100 italic">
-                                                                💬 Refleksi: {item.catatan}
+                                                            <div className="text-[11px] text-[var(--brand-primary)] bg-[var(--brand-soft)]/70 rounded px-2 py-0.5 border border-[#cfe0ec] italic">
+                                                                Refleksi: {item.catatan}
                                                             </div>
                                                         )}
                                                     </div>
                                                 ) : item.catatan ? (
-                                                    <div className="text-[10.5px] text-blue-800 bg-blue-50/70 rounded px-1.5 py-0.5 border border-blue-100 italic">
-                                                        💬 Refleksi: {item.catatan}
+                                                    <div className="text-[11px] text-[var(--brand-primary)] bg-[var(--brand-soft)]/70 rounded px-2 py-0.5 border border-[#cfe0ec] italic">
+                                                        Refleksi: {item.catatan}
                                                     </div>
                                                 ) : (
-                                                    <div className="text-center text-gray-400 font-normal">-</div>
+                                                    <div className="text-center text-slate-300">—</div>
                                                 )}
                                             </td>
-                                            {/* PARAF */}
-                                            <td className="border border-gray-300 px-2 py-2.5 text-center">
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2.5 text-center">
                                                 {isSupervisor ? (
-                                                    <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${item.paraf === "✓"
-                                                        ? "bg-emerald-100 text-emerald-800"
-                                                        : "bg-gray-100 text-gray-500"
-                                                        }`}>
+                                                    <StatusBadge
+                                                        tone={item.paraf === "✓" ? "success" : "neutral"}
+                                                        size="xs"
+                                                    >
                                                         {item.paraf || "-"}
-                                                    </span>
+                                                    </StatusBadge>
                                                 ) : (
                                                     <button
                                                         type="button"
+                                                        disabled={togglingParafId === item.id}
                                                         onClick={() => handleToggleParaf(item)}
                                                         title="Klik untuk ubah paraf guru"
-                                                        className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold transition-all ${item.paraf === "✓"
-                                                            ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                                                            : "bg-gray-100 text-gray-500 hover:bg-gray-200"
-                                                            }`}
+                                                        className={`inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-full border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                                            item.paraf === "✓"
+                                                                ? "bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100"
+                                                                : "bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200"
+                                                        }`}
                                                     >
                                                         {item.paraf || "-"}
                                                     </button>
                                                 )}
                                             </td>
-                                            {/* ACTION */}
                                             {!isSupervisor && (
-                                                <td className="border border-gray-300 px-2 py-2.5 text-center no-print whitespace-nowrap">
-                                                    <button
-                                                        onClick={() => { setEditingJurnal(item); setShowModal(true) }}
-                                                        className="p-1 text-blue-600 hover:text-blue-900 rounded hover:bg-blue-50 mr-1"
-                                                        title="Edit"
-                                                    >
-                                                        ✏️
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDelete(item.id)}
-                                                        className="p-1 text-red-600 hover:text-red-900 rounded hover:bg-red-50"
-                                                        title="Hapus"
-                                                    >
-                                                        🗑️
-                                                    </button>
+                                                <td className="px-2 py-2.5 text-center no-print whitespace-nowrap">
+                                                    <div className="inline-flex items-center gap-1">
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Edit agenda ${item.mapel}`}
+                                                            onClick={() => {
+                                                                setEditingJurnal(item)
+                                                                setShowModal(true)
+                                                            }}
+                                                            className="p-1.5 text-[var(--brand-primary)] hover:bg-[var(--brand-soft)] rounded-lg transition-colors cursor-pointer"
+                                                            title="Edit agenda"
+                                                        >
+                                                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                                                <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                                            </svg>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Hapus agenda ${item.mapel}`}
+                                                            onClick={() => handleDelete(item.id)}
+                                                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                                                            title="Hapus agenda"
+                                                        >
+                                                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                                                <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                            </svg>
+                                                        </button>
+                                                    </div>
                                                 </td>
                                             )}
                                         </tr>
                                     )
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </SectionCard>
 
             {/* Modal Tambah / Edit Manual */}
             {showModal && (
@@ -856,7 +1035,10 @@ export default function JurnalPage() {
                     totalSiswa={totalSiswa}
                     defaultDate={selectedDate}
                     onClose={() => setShowModal(false)}
-                    onSave={() => { setShowModal(false); fetchJurnal() }}
+                    onSave={() => {
+                        setShowModal(false)
+                        fetchJurnal()
+                    }}
                 />
             )}
 
@@ -870,7 +1052,10 @@ export default function JurnalPage() {
                     totalSiswa={totalSiswa}
                     initialDate={selectedDate}
                     onClose={() => setShowAutoFillModal(false)}
-                    onSuccess={() => { setShowAutoFillModal(false); fetchJurnal() }}
+                    onSuccess={() => {
+                        setShowAutoFillModal(false)
+                        fetchJurnal()
+                    }}
                 />
             )}
 
@@ -883,7 +1068,11 @@ export default function JurnalPage() {
                     activeMapel={activeMapel}
                     subjectDisplayName={subjectDisplayName}
                     schoolSettings={schoolSettings}
-                    waliKelas={isModePAI ? { kelas: currentKelas, nama: teacherName, nip: myNip } : currentWali}
+                    waliKelas={
+                        isModePAI
+                            ? { kelas: currentKelas, nama: teacherName, nip: myNip }
+                            : currentWali
+                    }
                     initialDate={selectedDate}
                     totalSiswa={totalSiswa}
                     onClose={() => setShowPrintModal(false)}
@@ -894,12 +1083,12 @@ export default function JurnalPage() {
                 open={pendingDeleteId !== null}
                 title="Hapus Agenda Mengajar"
                 message="Yakin ingin menghapus baris agenda mengajar ini? Tindakan ini tidak dapat dibatalkan."
-                confirmLabel="Hapus"
+                confirmLabel="Ya, Hapus"
                 variant="danger"
+                loading={deleting}
                 onConfirm={executeDelete}
                 onCancel={() => setPendingDeleteId(null)}
             />
         </div>
     )
 }
-

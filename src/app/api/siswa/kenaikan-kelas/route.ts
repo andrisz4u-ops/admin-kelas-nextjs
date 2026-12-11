@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { hitungTahunAjaranBaru, siswaService } from "@/services/siswaService"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic"
 export async function GET() {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {
@@ -50,7 +51,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {

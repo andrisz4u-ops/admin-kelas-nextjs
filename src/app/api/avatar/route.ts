@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { detectImageMimeFromBuffer, MAX_IMAGE_BYTES } from "@/lib/security"
+import { detectImageMimeFromBuffer, MAX_IMAGE_BYTES, hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -15,7 +15,7 @@ const SECURITY_HEADERS = {
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return new NextResponse("Unauthorized", { status: 401 })
         }
 

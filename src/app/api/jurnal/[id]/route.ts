@@ -3,9 +3,22 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
-import { checkAcademicWriteAccess } from "@/lib/security"
+import { checkAcademicWriteAccess, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
+
+function safeInt(val: unknown, fallback: number): number {
+    if (val === undefined || val === null || val === "") return fallback
+    const n = Number(val)
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback
+}
+
+function safeNullableInt(val: unknown, fallback: number | null): number | null {
+    if (val === undefined) return fallback
+    if (val === null || val === "") return null
+    const n = Number(val)
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback
+}
 
 // PUT update jurnal
 export async function PUT(
@@ -14,7 +27,7 @@ export async function PUT(
 ) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -84,17 +97,20 @@ export async function PUT(
                 catatan: catatan !== undefined ? catatan : existing.catatan,
                 siswaAbsen: siswaAbsen !== undefined ? siswaAbsen : existing.siswaAbsen,
                 kategori: kategori || existing.kategori || "KBM",
-                jmlSakit: jmlSakit !== undefined ? Number(jmlSakit) : (existing.jmlSakit ?? 0),
-                jmlIzin: jmlIzin !== undefined ? Number(jmlIzin) : (existing.jmlIzin ?? 0),
-                jmlAlpha: jmlAlpha !== undefined ? Number(jmlAlpha) : (existing.jmlAlpha ?? 0),
-                jmlHadir: jmlHadir !== undefined ? Number(jmlHadir) : existing.jmlHadir,
-                jmlTdkHadir: jmlTdkHadir !== undefined ? Number(jmlTdkHadir) : (existing.jmlTdkHadir ?? 0),
+                jmlSakit: safeInt(jmlSakit, existing.jmlSakit ?? 0),
+                jmlIzin: safeInt(jmlIzin, existing.jmlIzin ?? 0),
+                jmlAlpha: safeInt(jmlAlpha, existing.jmlAlpha ?? 0),
+                jmlHadir: safeNullableInt(jmlHadir, existing.jmlHadir),
+                jmlTdkHadir: safeInt(jmlTdkHadir, existing.jmlTdkHadir ?? 0),
                 paraf: paraf !== undefined ? (paraf || null) : existing.paraf,
             },
         })
 
         return NextResponse.json(jurnal)
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Jurnal tidak ditemukan" }, { status: 404 })
+        }
         console.error("Error updating jurnal:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
@@ -107,7 +123,7 @@ export async function DELETE(
 ) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 

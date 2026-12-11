@@ -44,9 +44,11 @@ export async function middleware(request: NextRequest) {
             })
         }
 
+        const isAuthenticated = Boolean(token && token.id)
+
         // 1. If user is at /login and already logged in -> redirect to /dashboard
         if (pathname === "/login") {
-            if (token) {
+            if (isAuthenticated) {
                 return NextResponse.redirect(new URL("/dashboard", request.url))
             }
             return NextResponse.next()
@@ -54,7 +56,7 @@ export async function middleware(request: NextRequest) {
 
         // 2. Dashboard pages: if not authenticated -> redirect to /login
         if (pathname.startsWith("/dashboard")) {
-            if (!token) {
+            if (!isAuthenticated) {
                 const loginUrl = new URL("/login", request.url)
                 loginUrl.searchParams.set("callbackUrl", pathname)
                 return NextResponse.redirect(loginUrl)
@@ -63,7 +65,7 @@ export async function middleware(request: NextRequest) {
 
         // 3. Protected API routes: if not authenticated -> return 401 JSON
         if (pathname.startsWith("/api/")) {
-            if (!token) {
+            if (!isAuthenticated) {
                 return NextResponse.json(
                     { error: "Unauthorized: Silakan login terlebih dahulu" },
                     { status: 401 }

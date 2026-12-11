@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth"
 import { getCalendar } from "@/lib/schoolCalendar"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
-import { sanitizeFilename, sanitizeExcelCell } from "@/lib/security"
+import { sanitizeFilename, sanitizeExcelCell, hasActiveSession } from "@/lib/security"
 import ExcelJS from "exceljs"
 import fs from "fs"
 import path from "path"
@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic'
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (!["admin", "kepsek", "pengawas"].includes(session.user.role)) {
@@ -317,6 +317,9 @@ export async function POST(request: NextRequest) {
 
 
         if (type === "daily" && tanggal) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(String(tanggal))) {
+                return NextResponse.json({ error: "Format tanggal harus YYYY-MM-DD" }, { status: 400 })
+            }
             const selectedDate = parseToUTCMidnight(tanggal)
             const year = selectedDate.getUTCFullYear()
             const month = selectedDate.getUTCMonth()
@@ -383,7 +386,7 @@ export async function POST(request: NextRequest) {
                 const key = `${a.userId}_${formatUTCDateString(a.tanggal)}`
                 if (a.status && a.status !== "H") {
                     monthlyAttendanceMap.set(key, a.status)
-                } else if (a.ttdDatang || a.waktuDatang) {
+                } else if (a.status === "H" || a.ttdDatang || a.waktuDatang) {
                     monthlyAttendanceMap.set(key, "✓")
                 }
             }
@@ -569,8 +572,9 @@ export async function POST(request: NextRequest) {
             nameRow.getCell(signerStartCol).alignment = { horizontal: 'center' }
             nameRow.getCell(signerStartCol).font = { bold: true, underline: true, name: 'Times New Roman', size: 12 }
 
+            const formattedMonthlyNip = kepsekNip && kepsekNip !== "-" ? (/^NIP\.?/i.test(kepsekNip) ? kepsekNip : `NIP. ${kepsekNip}`) : "NIP. -"
             const nipRow = worksheet.addRow(new Array(totalCols).fill(""))
-            nipRow.getCell(signerStartCol).value = `NIP.${kepsekNip}`
+            nipRow.getCell(signerStartCol).value = formattedMonthlyNip
             worksheet.mergeCells(nipRow.number, signerStartCol, nipRow.number, signerEndCol)
             nipRow.getCell(signerStartCol).alignment = { horizontal: 'center' }
             nipRow.getCell(signerStartCol).font = { name: 'Times New Roman', size: 12 }

@@ -1,7 +1,7 @@
 "use client"
 
 import React from "react"
-import { Badge } from "@/components/ui"
+import { SectionCard, StatusBadge, TableSkeleton, EmptyState } from "@/components/ui"
 import { RekapSiswa } from "./types"
 
 interface RekapTableProps {
@@ -11,71 +11,109 @@ interface RekapTableProps {
 
 export function RekapTable({ recap, loading }: RekapTableProps) {
     return (
-        <div className="turbo-card overflow-hidden">
-            <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                    <thead>
-                        <tr className="border-b border-[var(--border)] bg-[var(--accents-1)]">
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-12">No</th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-24">NIS</th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)]">Nama Siswa</th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-16">
-                                <span className="inline-flex items-center gap-1">
-                                    <span className="w-2 h-2 rounded-full bg-emerald-500" />H
-                                </span>
-                            </th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-16">
-                                <span className="inline-flex items-center gap-1">
-                                    <span className="w-2 h-2 rounded-full bg-amber-500" />S
-                                </span>
-                            </th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-16">
-                                <span className="inline-flex items-center gap-1">
-                                    <span className="w-2 h-2 rounded-full bg-blue-500" />I
-                                </span>
-                            </th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-16">
-                                <span className="inline-flex items-center gap-1">
-                                    <span className="w-2 h-2 rounded-full bg-red-500" />A
-                                </span>
-                            </th>
-                            <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-24">Kehadiran</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border)]">
-                        {loading ? (
+        <SectionCard
+            title="Daftar Rekap Kehadiran Siswa"
+            description="Persentase dihitung berdasarkan hari efektif belajar pada periode terpilih"
+            noPadding
+        >
+            {loading ? (
+                <div className="p-4">
+                    <TableSkeleton rows={8} cols={8} />
+                </div>
+            ) : recap.length === 0 ? (
+                <EmptyState
+                    title="Belum ada data kehadiran"
+                    description="Data siswa atau catatan presensi untuk kelas dan periode ini belum tersedia."
+                />
+            ) : (
+                <div className="overflow-x-auto max-h-[68vh]">
+                    <table className="table-ledger">
+                        <thead>
                             <tr>
-                                <td colSpan={8} className="px-4 py-12 text-center text-[var(--accents-5)]">
-                                    Memuat data...
-                                </td>
+                                <th className="w-12 text-center">No</th>
+                                <th className="w-28">NIS</th>
+                                <th>Nama Siswa</th>
+                                <th className="text-center w-16">
+                                    <span className="inline-flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-teal-600" aria-hidden="true" />
+                                        H
+                                    </span>
+                                </th>
+                                <th className="text-center w-16">
+                                    <span className="inline-flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
+                                        S
+                                    </span>
+                                </th>
+                                <th className="text-center w-16">
+                                    <span className="inline-flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-sky-600" aria-hidden="true" />
+                                        I
+                                    </span>
+                                </th>
+                                <th className="text-center w-16">
+                                    <span className="inline-flex items-center gap-1">
+                                        <span className="w-2 h-2 rounded-full bg-rose-600" aria-hidden="true" />
+                                        A
+                                    </span>
+                                </th>
+                                <th className="text-center w-28">Kehadiran</th>
                             </tr>
-                        ) : recap.length === 0 ? (
-                            <tr>
-                                <td colSpan={8} className="px-4 py-12 text-center text-[var(--accents-5)]">
-                                    Belum ada data siswa
-                                </td>
-                            </tr>
-                        ) : (
-                            recap.map((s, i) => (
-                                <tr key={s.id} className="hover:bg-[var(--accents-1)] transition-colors">
-                                    <td className="px-4 py-3 text-[var(--accents-5)]">{i + 1}</td>
-                                    <td className="px-4 py-3 text-[var(--foreground)] font-medium tabular-nums">{s.nis}</td>
-                                    <td className="px-4 py-3 text-[var(--foreground)] font-medium">{s.nama}</td>
-                                    <td className="px-4 py-3 text-center font-bold text-emerald-600 tabular-nums">{s.hadir}</td>
-                                    <td className="px-4 py-3 text-center font-bold text-amber-600 tabular-nums">{s.sakit}</td>
-                                    <td className="px-4 py-3 text-center font-bold text-blue-600 tabular-nums">{s.izin}</td>
-                                    <td className="px-4 py-3 text-center font-bold text-red-600 tabular-nums">{s.alpha}</td>
-                                    <td className="px-4 py-3 text-center">
-                                        <Badge variant={s.percentage >= 90 ? "success" : s.percentage >= 75 ? "warning" : "danger"}>
-                                            {s.percentage}%
-                                        </Badge>
-                                    </td>
-                                </tr>
-                            ))
-                        )}
-                    </tbody>
-                </table>
-            </div>
-        </div>
+                        </thead>
+                        <tbody>
+                            {recap.map((s, i) => {
+                                const isAtRisk = s.alpha >= 3 || (s.totalRecorded >= 3 && s.percentage < 80)
+                                return (
+                                    <tr key={s.id} className={isAtRisk ? "bg-rose-50/35" : ""}>
+                                        <td className="text-center font-mono tabular-nums text-[var(--ink-muted)]">
+                                            {i + 1}
+                                        </td>
+                                        <td className="font-mono tabular-nums text-xs font-medium text-[var(--ink-secondary)]">
+                                            {s.nis}
+                                        </td>
+                                        <td className="font-semibold text-[var(--ink-primary)]">
+                                            <div className="flex items-center gap-2">
+                                                <span>{s.nama}</span>
+                                                {isAtRisk && (
+                                                    <StatusBadge tone="danger" size="xs">
+                                                        Perhatian
+                                                    </StatusBadge>
+                                                )}
+                                            </div>
+                                        </td>
+                                        <td className="text-center font-mono font-bold text-teal-700 tabular-nums">
+                                            {s.hadir}
+                                        </td>
+                                        <td className="text-center font-mono font-bold text-amber-700 tabular-nums">
+                                            {s.sakit}
+                                        </td>
+                                        <td className="text-center font-mono font-bold text-sky-700 tabular-nums">
+                                            {s.izin}
+                                        </td>
+                                        <td className="text-center font-mono font-bold text-rose-700 tabular-nums">
+                                            {s.alpha}
+                                        </td>
+                                        <td className="text-center">
+                                            <StatusBadge
+                                                tone={
+                                                    s.percentage >= 90
+                                                        ? "success"
+                                                        : s.percentage >= 75
+                                                            ? "warning"
+                                                            : "danger"
+                                                }
+                                                dot
+                                            >
+                                                {s.percentage}%
+                                            </StatusBadge>
+                                        </td>
+                                    </tr>
+                                )
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </SectionCard>
     )
 }

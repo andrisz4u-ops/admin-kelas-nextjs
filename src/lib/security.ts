@@ -1,9 +1,42 @@
 import { NextResponse } from "next/server"
 import type { Session } from "next-auth"
+import { isExclusiveMapel } from "@/lib/mapelConfig"
 
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024 // 2MB
 
 export type SessionUser = Session["user"]
+
+/**
+ * Returns true only when NextAuth returned an active, non-revoked session with a valid user identity.
+ * Prevents `{ ...session, user: undefined }` (returned on revoked JWT) from bypassing `!session` checks.
+ */
+export function hasActiveSession(session: Session | null | undefined): session is Session {
+    return Boolean(session && session.user && session.user.id && session.user.role)
+}
+
+/**
+ * Helpers for mapping Prisma known request errors to clean HTTP status codes.
+ */
+export function isPrismaErrorCode(error: unknown, code: string): boolean {
+    return (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as { code?: unknown }).code === code
+    )
+}
+
+/**
+ * Checks whether a subject name refers to an exclusive guru_mapel subject (PAI / AKPK).
+ */
+export function isExclusiveSubjectName(mapel: string | null | undefined): boolean {
+    if (!mapel) return false
+    const trimmed = mapel.trim()
+    if (!trimmed) return false
+    if (isExclusiveMapel(trimmed)) return true
+    const lower = trimmed.toLowerCase()
+    return lower === "pai" || lower.includes("pai") || lower.includes("agama islam") || lower === "akpk" || lower.includes("akpk")
+}
 
 /**
  * Validate NEXTAUTH_SECRET without ever falling back to a hardcoded secret.
@@ -53,13 +86,19 @@ export function canTeachMapel(
 
     return allowed.some((a) => {
         if (target === a) return true
-        if (a === "pai" && (target.includes("pai") || target.includes("agama islam"))) {
+        const aIsPai = a === "pai" || a.includes("pai") || a.includes("agama islam")
+        const targetIsPai = target === "pai" || target.includes("pai") || target.includes("agama islam")
+        if (aIsPai && targetIsPai) {
             return true
         }
-        if (a === "akpk" && target.includes("akpk")) {
+        const aIsAkpk = a === "akpk" || a.includes("akpk")
+        const targetIsAkpk = target === "akpk" || target.includes("akpk")
+        if (aIsAkpk && targetIsAkpk) {
             return true
         }
-        if ((a === "pjok" || a === "penjas") && (target.includes("pjok") || target.includes("penjas"))) {
+        const aIsPjok = a === "pjok" || a === "penjas" || a.includes("pjok") || a.includes("penjas")
+        const targetIsPjok = target === "pjok" || target === "penjas" || target.includes("pjok") || target.includes("penjas")
+        if (aIsPjok && targetIsPjok) {
             return true
         }
         return false
@@ -116,7 +155,8 @@ export function checkHomeroomWriteAccess(
 export function checkAcademicWriteAccess(
     user: { role?: string | null; kelas?: number | null; mapelDiampu?: string | null } | undefined,
     targetKelas: number,
-    mapel?: string | null
+    mapel?: string | null,
+    options?: { allowExclusiveForHomeroom?: boolean }
 ): { allowed: true } | { allowed: false; status: number; error: string } {
     if (!user?.role) {
         return { allowed: false, status: 401, error: "Unauthorized" }
@@ -138,6 +178,13 @@ export function checkAcademicWriteAccess(
                 error: user.kelas
                     ? `Akses ditolak. Sebagai wali kelas ${user.kelas}, Anda tidak berhak mengubah data kelas ${targetKelas}.`
                     : "Akses ditolak. Akun guru Anda tidak memiliki penugasan kelas.",
+            }
+        }
+        if (!options?.allowExclusiveForHomeroom && mapel && isExclusiveSubjectName(mapel)) {
+            return {
+                allowed: false,
+                status: 403,
+                error: `Akses ditolak. Mata pelajaran '${mapel}' dikelola secara eksklusif oleh Guru Mapel atau Admin.`,
             }
         }
         return { allowed: true }

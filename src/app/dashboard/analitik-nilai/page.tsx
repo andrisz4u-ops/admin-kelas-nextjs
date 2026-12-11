@@ -1,10 +1,21 @@
 "use client"
 
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { getAcademicYearOptions } from "@/lib/academicYear"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
+import {
+    PageHeader,
+    StatCard,
+    SectionCard,
+    StatusBadge,
+    Button,
+    SelectKelas,
+    EmptyState,
+    StatCardSkeleton,
+    CardGridSkeleton,
+} from "@/components/ui"
 
 interface SubjectStats {
     avg: number
@@ -56,9 +67,16 @@ interface AnalyticsData {
     studentDetail?: StudentDetail
 }
 
+function getScoreTone(value: number, kkm: number): "success" | "info" | "warning" | "danger" {
+    if (value >= 90) return "success"
+    if (value >= 80 && value >= kkm) return "info"
+    if (value >= kkm) return "warning"
+    return "danger"
+}
+
 export default function AnalitikNilaiPage() {
     const { data: session } = useSession()
-    const { settings: schoolSettings } = useSchoolSettings()
+    const { settings: schoolSettings, getMapelDisplayName } = useSchoolSettings()
     const isAdmin = session?.user?.role === "admin"
     const isPengawas = session?.user?.role === "pengawas"
     const isKepsek = session?.user?.role === "kepsek"
@@ -68,391 +86,591 @@ export default function AnalitikNilaiPage() {
 
     const [kelas, setKelas] = useState(userKelas || 1)
     const [semester, setSemester] = useState(1)
-    const [tahunAjaran, setTahunAjaran] = useState("2026/2027")
+    const [tahunAjaran, setTahunAjaran] = useState(schoolSettings.tahunAjaran || "2026/2027")
     const [data, setData] = useState<AnalyticsData | null>(null)
     const [loading, setLoading] = useState(true)
     const [selectedStudent, setSelectedStudent] = useState<string | null>(null)
+    const initializedSettingsRef = useRef(false)
 
     const yearOptions = useMemo(() => getAcademicYearOptions(tahunAjaran), [tahunAjaran])
 
     useEffect(() => {
-        if (typeof window !== "undefined") {
+        if (!canSelectKelas && userKelas) {
+            setKelas(userKelas)
+        } else if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search)
             const qKelas = params.get("kelas")
             if (qKelas && [1, 2, 3, 4, 5, 6].includes(Number(qKelas))) {
                 setKelas(Number(qKelas))
             }
         }
-        if (!canSelectKelas && userKelas) {
-            setKelas(userKelas)
-        }
-
-        // Ambil semester dan tahun ajaran aktif dari master pengaturan
-        fetch("/api/settings/school")
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
-                if (data?.semesterAktif) {
-                    setSemester(Number(data.semesterAktif))
-                }
-                if (data?.tahunAjaran) {
-                    setTahunAjaran(data.tahunAjaran)
-                }
-            })
-            .catch(() => {})
     }, [canSelectKelas, userKelas])
 
-    const fetchData = useCallback(async () => {
-        try {
-            setLoading(true)
-            const params = new URLSearchParams({
-                kelas: kelas.toString(),
-                semester: semester.toString(),
-                tahunAjaran,
+    useEffect(() => {
+        if (initializedSettingsRef.current) return
+        initializedSettingsRef.current = true
+        fetch("/api/settings/school")
+            .then((res) => (res.ok ? res.json() : null))
+            .then((resData) => {
+                if (resData?.semesterAktif) setSemester(Number(resData.semesterAktif))
+                if (resData?.tahunAjaran) setTahunAjaran(resData.tahunAjaran)
             })
-            if (selectedStudent) params.append("siswaId", selectedStudent)
+            .catch(() => {})
+    }, [])
 
-            const res = await fetch(`/api/analytics/nilai?${params}`)
-            if (res.ok) {
-                const result = await res.json()
-                setData(result)
-            } else {
-                setData(null)
-                toast.error("Gagal memuat analitik nilai")
+    const fetchData = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                setLoading(true)
+                const params = new URLSearchParams({
+                    kelas: kelas.toString(),
+                    semester: semester.toString(),
+                    tahunAjaran,
+                })
+                if (selectedStudent) params.append("siswaId", selectedStudent)
+
+                const res = await fetch(`/api/analytics/nilai?${params}`, { signal })
+                if (signal?.aborted) return
+                if (res.ok) {
+                    const result = await res.json()
+                    if (signal?.aborted) return
+                    setData(result)
+                } else {
+                    setData(null)
+                    toast.error("Gagal memuat analitik nilai")
+                }
+            } catch (err) {
+                if (err instanceof DOMException && err.name === "AbortError") return
+                toast.error("Gagal memuat data")
+            } finally {
+                if (!signal?.aborted) setLoading(false)
             }
-        } catch {
-            toast.error("Gagal memuat data")
-        } finally {
-            setLoading(false)
-        }
-    }, [kelas, semester, selectedStudent, tahunAjaran])
+        },
+        [kelas, semester, selectedStudent, tahunAjaran]
+    )
 
     useEffect(() => {
-        fetchData()
+        const controller = new AbortController()
+        fetchData(controller.signal)
+        return () => controller.abort()
     }, [fetchData])
 
     const kkm = data?.kkm ?? schoolSettings.kkm ?? 70
 
-    const getGradeColor = (value: number) => {
-        if (value >= 90) return "text-emerald-600"
-        if (value >= 80) return "text-blue-600"
-        if (value >= kkm) return "text-amber-600"
-        return "text-red-600"
-    }
-
-    const getGradeBg = (value: number) => {
-        if (value >= 90) return "bg-emerald-100 text-emerald-700"
-        if (value >= 80) return "bg-blue-100 text-blue-700"
-        if (value >= kkm) return "bg-amber-100 text-amber-700"
-        return "bg-red-100 text-red-700"
-    }
-
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">
-                        Analitik Nilai 📊
-                    </h1>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">
-                        Analisis performa nilai siswa per kelas
-                    </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                    {canSelectKelas ? (
-                        <div className="relative">
-                            <select
-                                value={kelas}
-                                onChange={(e) => {
-                                    setKelas(Number(e.target.value))
-                                    setSelectedStudent(null)
-                                }}
-                                className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none"
-                            >
-                                {[1, 2, 3, 4, 5, 6].map((k) => (<option key={k} value={k}>Kelas {k}</option>))}
-                            </select>
-                        </div>
-                    ) : (
-                        <span className="h-9 px-3 flex items-center bg-[var(--accents-2)] rounded-md text-sm font-medium">
-                            Kelas {kelas}
-                        </span>
-                    )}
+            <PageHeader
+                eyebrow="Analisis Akademik"
+                title={`Analitik Nilai Kelas ${kelas}`}
+                description={`Distribusi capaian, rata-rata per mata pelajaran, dan pemeringkatan siswa • KKM ${kkm}`}
+                actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                        <SelectKelas
+                            value={kelas}
+                            onChange={(k) => {
+                                setKelas(k)
+                                setSelectedStudent(null)
+                            }}
+                            disabled={!canSelectKelas}
+                            label=""
+                        />
 
-                    {/* Tahun Ajaran selector */}
-                    <div className="relative">
                         <select
+                            aria-label="Tahun ajaran"
                             value={tahunAjaran}
                             onChange={(e) => {
                                 setTahunAjaran(e.target.value)
                                 setSelectedStudent(null)
                             }}
-                            className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none font-medium"
+                            className="input-field !w-auto h-[38px] font-mono tabular-nums font-medium cursor-pointer"
                         >
                             {yearOptions.map((y) => (
-                                <option key={y} value={y}>TP {y}</option>
+                                <option key={y} value={y}>
+                                    TP {y}
+                                </option>
                             ))}
                         </select>
-                    </div>
 
-                    {/* Semester selector */}
-                    <div className="relative">
                         <select
+                            aria-label="Semester"
                             value={semester}
                             onChange={(e) => {
                                 setSemester(Number(e.target.value))
                                 setSelectedStudent(null)
                             }}
-                            className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none"
+                            className="input-field !w-auto h-[38px] font-medium cursor-pointer"
                         >
                             <option value={1}>Semester 1</option>
                             <option value={2}>Semester 2</option>
                         </select>
-                    </div>
-                    {data && data.students.length > 0 && (
-                        <div className="relative">
+
+                        {data && data.students.length > 0 && (
                             <select
+                                aria-label="Pilih siswa"
                                 value={selectedStudent || ""}
                                 onChange={(e) => setSelectedStudent(e.target.value || null)}
-                                className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none"
+                                className="input-field !w-auto max-w-[200px] h-[38px] font-medium cursor-pointer"
                             >
                                 <option value="">Semua Siswa</option>
                                 {data.students.map((s) => (
-                                    <option key={s.id} value={s.id}>{s.nama}</option>
+                                    <option key={s.id} value={s.id}>
+                                        {s.nama}
+                                    </option>
                                 ))}
                             </select>
-                        </div>
-                    )}
-                </div>
-            </div>
+                        )}
+                    </div>
+                }
+            />
 
             {loading ? (
-                <div className="text-center py-20 text-[var(--accents-5)]">Memuat data...</div>
+                <div className="space-y-6">
+                    <StatCardSkeleton count={4} />
+                    <CardGridSkeleton count={4} />
+                </div>
             ) : !data ? (
-                <div className="text-center py-20 text-[var(--accents-5)]">Tidak ada data</div>
+                <SectionCard>
+                    <EmptyState
+                        title="Data analitik tidak tersedia"
+                        description="Gagal memuat statistik nilai untuk filter yang dipilih."
+                    />
+                </SectionCard>
             ) : selectedStudent && data.studentDetail ? (
-                /* Student Detail View */
-                <StudentDetailView detail={data.studentDetail} gradeTypes={data.gradeTypes} kkm={kkm} />
+                <StudentDetailView
+                    detail={data.studentDetail}
+                    gradeTypes={data.gradeTypes}
+                    kkm={kkm}
+                    kelas={kelas}
+                    getMapelDisplayName={getMapelDisplayName}
+                    onBack={() => setSelectedStudent(null)}
+                />
             ) : (
-                /* Class Overview */
                 <>
-                    {/* Overview Cards */}
+                    {/* Overview KPI Cards */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                        <div className="turbo-card p-5 bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200">
-                            <p className="text-sm text-[var(--accents-5)]">Total Siswa</p>
-                            <p className="text-3xl font-bold text-blue-700">{data.totalStudents}</p>
-                        </div>
-                        <div className="turbo-card p-5 bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200">
-                            <p className="text-sm text-[var(--accents-5)]">Total Nilai</p>
-                            <p className="text-3xl font-bold text-purple-700">{data.totalGrades}</p>
-                        </div>
-                        <div className="turbo-card p-5 bg-gradient-to-br from-emerald-50 to-emerald-100 border-emerald-200">
-                            <p className="text-sm text-[var(--accents-5)]">Rata-rata Kelas</p>
-                            <p className="text-3xl font-bold text-emerald-700">{data.overallClassAvg}</p>
-                        </div>
-                        <div className="turbo-card p-5 bg-gradient-to-br from-amber-50 to-amber-100 border-amber-200">
-                            <p className="text-sm text-[var(--accents-5)]">Mata Pelajaran</p>
-                            <p className="text-3xl font-bold text-amber-700">{data.subjects.length}</p>
-                        </div>
+                        <StatCard
+                            label="Total Siswa"
+                            value={data.totalStudents}
+                            hint={`Kelas ${kelas} aktif`}
+                            tone="brand"
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+                                </svg>
+                            }
+                        />
+                        <StatCard
+                            label="Entri Nilai"
+                            value={data.totalGrades}
+                            hint={`Semester ${semester} • TP ${tahunAjaran}`}
+                            tone="purple"
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                                </svg>
+                            }
+                        />
+                        <StatCard
+                            label="Rata-rata Kelas"
+                            value={data.totalGrades > 0 ? data.overallClassAvg : "-"}
+                            hint={`KKM Sekolah: ${kkm}`}
+                            tone={data.overallClassAvg >= kkm ? "success" : "warning"}
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                                </svg>
+                            }
+                        />
+                        <StatCard
+                            label="Mata Pelajaran Dinilai"
+                            value={data.subjects.length}
+                            hint="Tersedia pada semester ini"
+                            tone="info"
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                                </svg>
+                            }
+                        />
                     </div>
 
-                    {/* Grade Distribution */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <div className="turbo-card p-5">
-                            <h3 className="font-semibold text-[var(--foreground)] mb-4">Distribusi Nilai</h3>
-                            <div className="space-y-3">
-                                {[
-                                    { label: "Sangat Baik (≥90)", count: data.distribution.excellent, color: "bg-emerald-500" },
-                                    { label: "Baik (80-89)", count: data.distribution.good, color: "bg-blue-500" },
-                                    { label: `Cukup (${kkm}-79)`, count: data.distribution.average, color: "bg-amber-500" },
-                                    { label: `Kurang (${Math.max(0, kkm - 10)}-${kkm - 1})`, count: data.distribution.belowAverage, color: "bg-orange-500" },
-                                    { label: `Perlu Perhatian (<${Math.max(0, kkm - 10)})`, count: data.distribution.poor, color: "bg-red-500" },
-                                ].map((item) => {
-                                    const percentage = data.totalGrades > 0 ? Math.round((item.count / data.totalGrades) * 100) : 0
-                                    return (
-                                        <div key={item.label} className="flex items-center gap-3">
-                                            <span className="text-sm text-[var(--accents-5)] w-40">{item.label}</span>
-                                            <div className="flex-1 bg-[var(--accents-2)] rounded-full h-6 relative">
-                                                <div className={`h-6 rounded-full ${item.color}`} style={{ width: `${percentage}%` }} />
-                                                <span className="absolute inset-0 flex items-center justify-center text-xs font-medium">
-                                                    {item.count} ({percentage}%)
-                                                </span>
+                    {data.totalGrades === 0 ? (
+                        <SectionCard>
+                            <EmptyState
+                                title="Belum ada nilai yang diinput"
+                                description={`Belum ada data penilaian pada Kelas ${kelas} Semester ${semester} (${tahunAjaran}). Analitik akan muncul otomatis setelah nilai diinput.`}
+                            />
+                        </SectionCard>
+                    ) : (
+                        <>
+                            {/* Distribution & Subject Stats */}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                <SectionCard
+                                    title="Distribusi Nilai"
+                                    description={`Sebaran seluruh entri nilai berdasarkan ambang KKM (${kkm})`}
+                                >
+                                    <div className="space-y-3.5">
+                                        {[
+                                            {
+                                                label: "Sangat Baik (≥ 90)",
+                                                count: data.distribution.excellent,
+                                                barClass: "bg-teal-600",
+                                                tone: "success" as const,
+                                            },
+                                            {
+                                                label: "Baik (80–89)",
+                                                count: data.distribution.good,
+                                                barClass: "bg-sky-600",
+                                                tone: "info" as const,
+                                            },
+                                            {
+                                                label: `Cukup (${kkm}–79)`,
+                                                count: data.distribution.average,
+                                                barClass: "bg-amber-500",
+                                                tone: "warning" as const,
+                                            },
+                                            {
+                                                label: `Kurang (${Math.max(0, kkm - 10)}–${Math.max(0, kkm - 1)})`,
+                                                count: data.distribution.belowAverage,
+                                                barClass: "bg-orange-500",
+                                                tone: "warning" as const,
+                                            },
+                                            {
+                                                label: `Perlu Perhatian (< ${Math.max(0, kkm - 10)})`,
+                                                count: data.distribution.poor,
+                                                barClass: "bg-rose-600",
+                                                tone: "danger" as const,
+                                            },
+                                        ].map((item) => {
+                                            const percentage =
+                                                data.totalGrades > 0
+                                                    ? Math.round((item.count / data.totalGrades) * 100)
+                                                    : 0
+                                            return (
+                                                <div key={item.label} className="space-y-1.5">
+                                                    <div className="flex items-center justify-between text-xs">
+                                                        <span className="font-semibold text-[var(--ink-secondary)]">
+                                                            {item.label}
+                                                        </span>
+                                                        <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                                                            <strong className="text-[var(--ink-primary)]">{item.count}</strong>{" "}
+                                                            ({percentage}%)
+                                                        </span>
+                                                    </div>
+                                                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                                                        <div
+                                                            className={`h-full rounded-full transition-all duration-300 ${item.barClass}`}
+                                                            style={{ width: `${percentage}%` }}
+                                                        />
+                                                    </div>
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                </SectionCard>
+
+                                <SectionCard
+                                    title="Rata-rata Per Mata Pelajaran"
+                                    description="Nilai minimum, rata-rata, dan maksimum setiap mapel"
+                                >
+                                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                                        {Object.entries(data.subjectStats).map(([mapelCode, stats]) => (
+                                            <div
+                                                key={mapelCode}
+                                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-50/90 border border-[var(--border-subtle)] rounded-[10px]"
+                                            >
+                                                <div className="min-w-0">
+                                                    <p className="text-sm font-semibold text-[var(--ink-primary)] truncate">
+                                                        {getMapelDisplayName(kelas, mapelCode)}
+                                                    </p>
+                                                    <p className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums">
+                                                        {stats.count} nilai • Min {stats.min} • Max {stats.max}
+                                                    </p>
+                                                </div>
+                                                <StatusBadge
+                                                    tone={getScoreTone(stats.avg, kkm)}
+                                                    size="md"
+                                                >
+                                                    {stats.avg}
+                                                </StatusBadge>
                                             </div>
+                                        ))}
+                                    </div>
+                                </SectionCard>
+                            </div>
+
+                            {/* Rankings */}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                <SectionCard
+                                    title="Top 5 Siswa Terbaik"
+                                    description="Klik nama siswa untuk melihat profil nilai per mapel"
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
+                                        </svg>
+                                    }
+                                >
+                                    {data.topStudents.length === 0 ? (
+                                        <EmptyState compact title="Belum ada peringkat" />
+                                    ) : (
+                                        <div className="space-y-2">
+                                            {data.topStudents.map((student, i) => {
+                                                const displayRank = student.rank ?? i + 1
+                                                return (
+                                                    <button
+                                                        type="button"
+                                                        key={student.id}
+                                                        onClick={() => setSelectedStudent(student.id)}
+                                                        className="w-full text-left flex items-center gap-3 p-3 bg-slate-50/80 border border-[var(--border-subtle)] rounded-[10px] hover:bg-[var(--brand-soft)]/50 hover:border-[#c9ddea] cursor-pointer transition-colors"
+                                                    >
+                                                        <span
+                                                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-mono font-bold shrink-0 ${
+                                                                displayRank === 1
+                                                                    ? "bg-amber-400 text-amber-950"
+                                                                    : displayRank === 2
+                                                                        ? "bg-slate-300 text-slate-800"
+                                                                        : displayRank === 3
+                                                                            ? "bg-orange-300 text-orange-950"
+                                                                            : "bg-slate-200 text-slate-700"
+                                                            }`}
+                                                        >
+                                                            #{displayRank}
+                                                        </span>
+                                                        <div className="flex-1 min-w-0">
+                                                            <p className="text-sm font-semibold text-[var(--ink-primary)] truncate">
+                                                                {student.nama}
+                                                            </p>
+                                                            <p className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums">
+                                                                {student.gradeCount} entri nilai
+                                                            </p>
+                                                        </div>
+                                                        <StatusBadge tone={getScoreTone(student.avg, kkm)} size="md">
+                                                            {student.avg}
+                                                        </StatusBadge>
+                                                    </button>
+                                                )
+                                            })}
                                         </div>
-                                    )
-                                })}
-                            </div>
-                        </div>
+                                    )}
+                                </SectionCard>
 
-                        {/* Subject Stats */}
-                        <div className="turbo-card p-5">
-                            <h3 className="font-semibold text-[var(--foreground)] mb-4">Rata-rata Per Mapel</h3>
-                            <div className="space-y-2 max-h-64 overflow-y-auto">
-                                {Object.entries(data.subjectStats).map(([mapel, stats]) => (
-                                    <div key={mapel} className="flex items-center justify-between p-2 bg-[var(--accents-1)] rounded-lg">
-                                        <span className="text-sm font-medium text-[var(--foreground)]">{mapel}</span>
-                                        <div className="flex items-center gap-3 text-sm">
-                                            <span className="text-[var(--accents-5)]">Min: {stats.min}</span>
-                                            <span className={`font-bold ${getGradeColor(stats.avg)}`}>{stats.avg}</span>
-                                            <span className="text-[var(--accents-5)]">Max: {stats.max}</span>
+                                <SectionCard
+                                    title="Siswa Perlu Perhatian"
+                                    description="Prioritas pendampingan belajar atau remedial"
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                                        </svg>
+                                    }
+                                >
+                                    {data.bottomStudents.length === 0 ? (
+                                        <EmptyState compact title="Tidak ada data" />
+                                    ) : (
+                                        <div className="space-y-2">
+                                            {data.bottomStudents.map((student, i) => (
+                                                <button
+                                                    type="button"
+                                                    key={student.id}
+                                                    onClick={() => setSelectedStudent(student.id)}
+                                                    className="w-full text-left flex items-center gap-3 p-3 bg-rose-50/50 border border-rose-200/80 rounded-[10px] hover:bg-rose-50 cursor-pointer transition-colors"
+                                                >
+                                                    <span className="w-8 h-8 rounded-full bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center text-xs font-mono font-bold shrink-0">
+                                                        #{student.rank ?? data.totalStudents - i}
+                                                    </span>
+                                                    <div className="flex-1 min-w-0">
+                                                        <p className="text-sm font-semibold text-[var(--ink-primary)] truncate">
+                                                            {student.nama}
+                                                        </p>
+                                                        <p className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums">
+                                                            {student.gradeCount} entri nilai
+                                                        </p>
+                                                    </div>
+                                                    <StatusBadge tone={getScoreTone(student.avg, kkm)} size="md">
+                                                        {student.avg}
+                                                    </StatusBadge>
+                                                </button>
+                                            ))}
                                         </div>
-                                    </div>
-                                ))}
+                                    )}
+                                </SectionCard>
                             </div>
-                        </div>
-                    </div>
-
-                    {/* Rankings */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {/* Top Students */}
-                        <div className="turbo-card p-5">
-                            <h3 className="font-semibold text-[var(--foreground)] mb-4 flex items-center gap-2">
-                                <span>🏆</span> Top 5 Siswa
-                            </h3>
-                            <div className="space-y-2">
-                                {data.topStudents.map((student, i) => (
-                                    <div
-                                        key={student.id}
-                                        onClick={() => setSelectedStudent(student.id)}
-                                        className="flex items-center gap-3 p-3 bg-[var(--accents-1)] rounded-lg hover:bg-[var(--accents-2)] cursor-pointer transition-colors"
-                                    >
-                                        <span className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${i === 0 ? "bg-amber-400 text-white" :
-                                                i === 1 ? "bg-gray-300 text-gray-700" :
-                                                    i === 2 ? "bg-orange-400 text-white" :
-                                                        "bg-[var(--accents-2)] text-[var(--accents-5)]"
-                                            }`}>
-                                            {i + 1}
-                                        </span>
-                                        <span className="flex-1 text-sm font-medium text-[var(--foreground)] truncate">{student.nama}</span>
-                                        <span className={`px-2 py-1 rounded text-sm font-bold ${getGradeBg(student.avg)}`}>
-                                            {student.avg}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-
-                        {/* Students Needing Attention */}
-                        <div className="turbo-card p-5">
-                            <h3 className="font-semibold text-[var(--foreground)] mb-4 flex items-center gap-2">
-                                <span>⚠️</span> Perlu Perhatian
-                            </h3>
-                            <div className="space-y-2">
-                                {data.bottomStudents.map((student, i) => (
-                                    <div
-                                        key={student.id}
-                                        onClick={() => setSelectedStudent(student.id)}
-                                        className="flex items-center gap-3 p-3 bg-red-50 rounded-lg hover:bg-red-100 cursor-pointer transition-colors"
-                                    >
-                                        <span className="w-8 h-8 rounded-full bg-red-200 text-red-700 flex items-center justify-center text-sm font-bold">
-                                            {student.rank ?? (data.totalStudents - i)}
-                                        </span>
-                                        <span className="flex-1 text-sm font-medium text-[var(--foreground)] truncate">{student.nama}</span>
-                                        <span className={`px-2 py-1 rounded text-sm font-bold ${getGradeBg(student.avg)}`}>
-                                            {student.avg}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
+                        </>
+                    )}
                 </>
             )}
         </div>
     )
 }
 
-function StudentDetailView({ detail, gradeTypes, kkm }: { detail: StudentDetail; gradeTypes: string[]; kkm: number }) {
+function StudentDetailView({
+    detail,
+    gradeTypes,
+    kkm,
+    kelas,
+    getMapelDisplayName,
+    onBack,
+}: {
+    detail: StudentDetail
+    gradeTypes: string[]
+    kkm: number
+    kelas: number
+    getMapelDisplayName: (kelas: number, mapel: string) => string
+    onBack: () => void
+}) {
     return (
         <div className="space-y-6">
-            {/* Student Header */}
-            <div className="turbo-card p-6 bg-gradient-to-r from-blue-50 to-purple-50">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                        <h2 className="text-xl font-bold text-[var(--foreground)]">{detail.nama}</h2>
-                        <p className="text-sm text-[var(--accents-5)]">
-                            Peringkat {detail.rank} dari {detail.totalStudents} siswa
+            {/* Student Summary Banner */}
+            <div className="surface-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-l-4 border-l-[var(--brand-primary)]">
+                <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={onBack}
+                            icon={
+                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                                </svg>
+                            }
+                        >
+                            Semua Siswa
+                        </Button>
+                        <StatusBadge tone="brand">
+                            Peringkat #{detail.rank} dari {detail.totalStudents} siswa
+                        </StatusBadge>
+                    </div>
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--ink-primary)] pt-1">
+                        {detail.nama}
+                    </h2>
+                </div>
+                <div className="flex items-center gap-4 shrink-0">
+                    <div className="text-right">
+                        <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Rata-rata
+                        </p>
+                        <p className="font-display text-3xl font-bold font-mono tabular-nums text-[var(--brand-primary)]">
+                            {detail.overallAvg}
                         </p>
                     </div>
-                    <div className="flex items-center gap-4">
-                        <div className="text-center">
-                            <p className="text-3xl font-bold text-blue-600">{detail.overallAvg}</p>
-                            <p className="text-xs text-[var(--accents-5)]">Rata-rata</p>
-                        </div>
-                        <div className="w-16 h-16 rounded-full bg-gradient-to-br from-amber-400 to-amber-500 flex items-center justify-center text-white text-2xl font-bold shadow-lg">
-                            #{detail.rank}
-                        </div>
+                    <div className="w-14 h-14 rounded-2xl bg-[var(--brand-primary)] text-white flex items-center justify-center font-display font-mono text-xl font-bold shadow-sm">
+                        #{detail.rank}
                     </div>
                 </div>
             </div>
 
             {/* Subject Grades Table */}
-            <div className="turbo-card overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                        <thead>
-                            <tr className="border-b border-[var(--border)] bg-[var(--accents-1)]">
-                                <th className="px-4 py-3 text-left font-medium text-[var(--accents-5)]">Mata Pelajaran</th>
-                                {gradeTypes.map(type => (
-                                    <th key={type} className="px-4 py-3 text-center font-medium text-[var(--accents-5)] w-16">{type}</th>
-                                ))}
-                                <th className="px-4 py-3 text-center font-medium text-[var(--accents-5)] w-20">Rata-rata</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border)]">
-                            {detail.subjectAverages.map(subj => (
-                                <tr key={subj.mapel} className="hover:bg-[var(--accents-1)]">
-                                    <td className="px-4 py-3 font-medium text-[var(--foreground)]">{subj.mapel}</td>
-                                    {gradeTypes.map(type => (
-                                        <td key={type} className="px-4 py-3 text-center">
-                                            {subj.grades[type] !== undefined ? (
-                                                <span className={subj.grades[type] >= kkm ? "text-emerald-600 font-medium" : "text-red-600 font-medium"}>
-                                                    {subj.grades[type]}
-                                                </span>
-                                            ) : (
-                                                <span className="text-[var(--accents-4)]">-</span>
-                                            )}
-                                        </td>
+            <SectionCard
+                title="Rincian Nilai Per Mata Pelajaran"
+                description={`Ambang batas ketuntasan (KKM): ${kkm}`}
+                noPadding
+            >
+                {detail.subjectAverages.length === 0 ? (
+                    <EmptyState compact title="Belum ada nilai tercatat untuk siswa ini" />
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="table-ledger">
+                            <thead>
+                                <tr>
+                                    <th>Mata Pelajaran</th>
+                                    {gradeTypes.map((type) => (
+                                        <th key={type} className="text-center w-16">
+                                            {type}
+                                        </th>
                                     ))}
-                                    <td className="px-4 py-3 text-center">
-                                        <span className={`px-2 py-1 rounded text-sm font-bold ${subj.avg >= 90 ? "bg-emerald-100 text-emerald-700" :
-                                                subj.avg >= 80 ? "bg-blue-100 text-blue-700" :
-                                                    subj.avg >= kkm ? "bg-amber-100 text-amber-700" :
-                                                        "bg-red-100 text-red-700"
-                                            }`}>
-                                            {subj.avg}
-                                        </span>
-                                    </td>
+                                    <th className="text-center w-24">Rata-rata</th>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+                            </thead>
+                            <tbody>
+                                {detail.subjectAverages.map((subj) => (
+                                    <tr key={subj.mapel}>
+                                        <td className="font-semibold text-[var(--ink-primary)]">
+                                            {getMapelDisplayName(kelas, subj.mapel)}
+                                        </td>
+                                        {gradeTypes.map((type) => (
+                                            <td key={type} className="text-center font-mono tabular-nums">
+                                                {subj.grades[type] !== undefined ? (
+                                                    <span
+                                                        className={
+                                                            subj.grades[type] >= kkm
+                                                                ? "text-teal-700 font-semibold"
+                                                                : "text-rose-600 font-semibold"
+                                                        }
+                                                    >
+                                                        {subj.grades[type]}
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-slate-300">—</span>
+                                                )}
+                                            </td>
+                                        ))}
+                                        <td className="text-center">
+                                            <StatusBadge tone={getScoreTone(subj.avg, kkm)} size="sm">
+                                                {subj.avg}
+                                            </StatusBadge>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </SectionCard>
 
             {/* Performance Chart */}
-            <div className="turbo-card p-5">
-                <h3 className="font-semibold text-[var(--foreground)] mb-4">Grafik Nilai Per Mapel</h3>
-                <div className="flex items-end gap-2 h-48">
-                    {detail.subjectAverages.map((subj) => (
-                        <div key={subj.mapel} className="flex-1 flex flex-col items-center gap-2">
-                            <div className="w-full bg-[var(--accents-2)] rounded-t-lg relative" style={{ height: '140px' }}>
-                                <div
-                                    className={`absolute bottom-0 w-full rounded-t-lg transition-all ${subj.avg >= 90 ? "bg-gradient-to-t from-emerald-500 to-emerald-400" :
-                                            subj.avg >= 80 ? "bg-gradient-to-t from-blue-500 to-blue-400" :
-                                                subj.avg >= kkm ? "bg-gradient-to-t from-amber-500 to-amber-400" :
-                                                    "bg-gradient-to-t from-red-500 to-red-400"
-                                        }`}
-                                    style={{ height: `${Math.min(100, Math.max(0, subj.avg))}%` }}
-                                />
-                            </div>
-                            <span className="text-xs font-bold text-[var(--foreground)]">{subj.avg}</span>
-                            <span className="text-[10px] text-[var(--accents-5)] text-center truncate w-full" title={subj.mapel}>
-                                {subj.mapel.length > 8 ? subj.mapel.substring(0, 6) + ".." : subj.mapel}
-                            </span>
+            {detail.subjectAverages.length > 0 && (
+                <SectionCard
+                    title="Grafik Capaian Per Mata Pelajaran"
+                    description={`Garis putus-putus menandai KKM (${kkm})`}
+                >
+                    <div className="relative pt-2">
+                        <div className="flex items-end gap-2.5 h-52 overflow-x-auto pb-1">
+                            {detail.subjectAverages.map((subj) => {
+                                const displayName = getMapelDisplayName(kelas, subj.mapel)
+                                const barColor =
+                                    subj.avg >= 90
+                                        ? "bg-teal-600"
+                                        : subj.avg >= 80 && subj.avg >= kkm
+                                            ? "bg-sky-600"
+                                            : subj.avg >= kkm
+                                                ? "bg-amber-500"
+                                                : "bg-rose-600"
+                                return (
+                                    <div
+                                        key={subj.mapel}
+                                        className="flex-1 min-w-[52px] flex flex-col items-center gap-2"
+                                    >
+                                        <span className="text-xs font-mono font-bold tabular-nums text-[var(--ink-primary)]">
+                                            {subj.avg}
+                                        </span>
+                                        <div
+                                            className="w-full max-w-[44px] bg-slate-100 rounded-t-lg relative overflow-hidden"
+                                            style={{ height: "136px" }}
+                                        >
+                                            <div
+                                                className="absolute inset-x-0 border-t border-dashed border-slate-400/70 z-10 pointer-events-none"
+                                                style={{ bottom: `${Math.min(100, Math.max(0, kkm))}%` }}
+                                                aria-hidden="true"
+                                            />
+                                            <div
+                                                className={`absolute bottom-0 inset-x-0 rounded-t-lg transition-all duration-300 ${barColor}`}
+                                                style={{ height: `${Math.min(100, Math.max(0, subj.avg))}%` }}
+                                            />
+                                        </div>
+                                        <span
+                                            className="text-[11px] font-medium text-[var(--ink-muted)] text-center truncate w-full"
+                                            title={displayName}
+                                        >
+                                            {displayName.length > 9
+                                                ? `${displayName.substring(0, 7)}..`
+                                                : displayName}
+                                        </span>
+                                    </div>
+                                )
+                            })}
                         </div>
-                    ))}
-                </div>
-            </div>
+                    </div>
+                </SectionCard>
+            )}
         </div>
     )
 }

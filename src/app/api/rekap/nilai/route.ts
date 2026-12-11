@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getAllMapelByKelas, getMapelForGuruMapel } from "@/lib/mapelConfig"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -14,7 +15,7 @@ const jenisNilaiList = ["UH1", "UH2", "UH3", "UTS", "UAS"]
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -27,27 +28,44 @@ export async function GET(request: NextRequest) {
         if (Number.isNaN(kelas) || kelas < 1 || kelas > 6) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
         }
-        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+        if (semester !== 1 && semester !== 2) {
+            return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
+        }
+        if (session.user.role === "guru" && (!session.user.kelas || kelas !== session.user.kelas)) {
             return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat rekap nilai kelas Anda sendiri." }, { status: 403 })
         }
 
-        let tahunAjaran = tahunAjaranParam
-        if (!tahunAjaran) {
-            const settings = await prisma.schoolSettings.findFirst()
-            tahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
-        }
+        const settings = await prisma.schoolSettings.findFirst()
+        const activeSchoolYear = settings?.tahunAjaran || getDefaultAcademicYear()
+        const tahunAjaran = tahunAjaranParam || activeSchoolYear
+        const isCurrentActiveYear = tahunAjaran === activeSchoolYear
 
         const riwayat = await prisma.riwayatKelas.findMany({
-            where: { kelas, tahunAjaran },
+            where: { kelas, tahunAjaran, status: { not: "nonaktif" } },
             include: {
-                siswa: { select: { id: true, nis: true, nama: true } },
+                siswa: { select: { id: true, nis: true, nama: true, status: true } },
             },
             orderBy: { siswa: { nama: "asc" } },
         })
 
         let students: { id: string; nis: string; nama: string }[] = []
         if (riwayat.length > 0) {
-            students = riwayat.map((r) => r.siswa)
+            const studentMap = new Map<string, { id: string; nis: string; nama: string }>()
+            for (const r of riwayat) {
+                if (!isCurrentActiveYear || r.siswa.status !== "nonaktif") {
+                    studentMap.set(r.siswa.id, { id: r.siswa.id, nis: r.siswa.nis, nama: r.siswa.nama })
+                }
+            }
+            if (isCurrentActiveYear) {
+                const activeCurrent = await prisma.siswa.findMany({
+                    where: { kelas, status: "aktif" },
+                    select: { id: true, nis: true, nama: true },
+                })
+                for (const s of activeCurrent) {
+                    if (!studentMap.has(s.id)) studentMap.set(s.id, s)
+                }
+            }
+            students = Array.from(studentMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, "id"))
         } else {
             students = await prisma.siswa.findMany({
                 where: { kelas, status: "aktif" },

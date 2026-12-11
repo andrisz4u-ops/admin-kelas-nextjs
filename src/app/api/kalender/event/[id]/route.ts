@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { kalenderService } from "@/services/kalenderService"
+import { hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -12,7 +13,10 @@ export async function PUT(
 ) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!hasActiveSession(session)) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
             return NextResponse.json({ error: "Akses ditolak. Hanya admin yang diizinkan." }, { status: 403 })
         }
 
@@ -36,6 +40,13 @@ export async function PUT(
 
         return NextResponse.json(updated)
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Agenda kalender tidak ditemukan" }, { status: 404 })
+        }
+        const message = error instanceof Error ? error.message : ""
+        if (message.includes("Tanggal selesai")) {
+            return NextResponse.json({ error: message }, { status: 400 })
+        }
         console.error("Error updating kalender event:", error)
         return NextResponse.json({ error: "Gagal memperbarui agenda kalender" }, { status: 500 })
     }
@@ -48,7 +59,10 @@ export async function DELETE(
 ) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!hasActiveSession(session)) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
             return NextResponse.json({ error: "Akses ditolak. Hanya admin yang diizinkan." }, { status: 403 })
         }
 
@@ -57,6 +71,9 @@ export async function DELETE(
 
         return NextResponse.json({ success: true, message: "Agenda berhasil dihapus" })
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Agenda kalender tidak ditemukan" }, { status: 404 })
+        }
         console.error("Error deleting kalender event:", error)
         return NextResponse.json({ error: "Gagal menghapus agenda kalender" }, { status: 500 })
     }

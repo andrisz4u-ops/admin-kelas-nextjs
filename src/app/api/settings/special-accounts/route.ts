@@ -3,14 +3,17 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
-import { validateProfilePhotoUrl } from "@/lib/security"
+import { validateProfilePhotoUrl, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 
 // GET all kepsek and pengawas accounts
 export async function GET() {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         const accounts = await prisma.user.findMany({
@@ -44,7 +47,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (session.user.role !== "admin") {
@@ -89,11 +92,15 @@ export async function POST(request: NextRequest) {
 
             let validatedPhoto: string | null | undefined = undefined
             if (fotoProfilUrl !== undefined) {
-                const photoCheck = validateProfilePhotoUrl(fotoProfilUrl)
-                if (!photoCheck.valid) {
-                    return NextResponse.json({ error: photoCheck.error }, { status: 400 })
+                if (typeof fotoProfilUrl === "string" && /^\/api\/avatar\?userId=[A-Za-z0-9_-]+(&t=\d+)?$/.test(fotoProfilUrl.trim())) {
+                    validatedPhoto = undefined
+                } else {
+                    const photoCheck = validateProfilePhotoUrl(fotoProfilUrl)
+                    if (!photoCheck.valid) {
+                        return NextResponse.json({ error: photoCheck.error }, { status: 400 })
+                    }
+                    validatedPhoto = photoCheck.normalized
                 }
-                validatedPhoto = photoCheck.normalized
             }
 
             if (id) {
@@ -126,7 +133,7 @@ export async function POST(request: NextRequest) {
                 if (validatedPhoto !== undefined) {
                     updateData.fotoProfilUrl = validatedPhoto
                 }
-                if (role === "guru_mapel" && mapelDiampu !== undefined) {
+                if (existingTarget.role === "guru_mapel" && mapelDiampu !== undefined) {
                     updateData.mapelDiampu = mapelDiampu
                 }
                 preparedOps.push({ type: "update", id, data: updateData })
@@ -159,6 +166,9 @@ export async function POST(request: NextRequest) {
 
         return NextResponse.json({ success: true })
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2002")) {
+            return NextResponse.json({ error: "Username sudah digunakan oleh akun lain." }, { status: 400 })
+        }
         console.error("Error updating special accounts:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
@@ -168,7 +178,7 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (session.user.role !== "admin") {

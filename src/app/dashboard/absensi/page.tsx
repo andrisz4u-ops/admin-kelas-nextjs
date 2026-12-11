@@ -1,9 +1,20 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { getWIBDateString } from "@/lib/dateUtils"
+import {
+    PageHeader,
+    StatCard,
+    SectionCard,
+    StatusBadge,
+    Button,
+    SelectKelas,
+    EmptyState,
+    TableSkeleton,
+    StatCardSkeleton,
+} from "@/components/ui"
 
 interface Siswa {
     id: string
@@ -13,6 +24,56 @@ interface Siswa {
 
 interface AbsensiData {
     [studentId: string]: string
+}
+
+const STATUS_OPTIONS = [
+    {
+        value: "H",
+        short: "H",
+        label: "Hadir",
+        activeClass: "bg-teal-600 text-white border-teal-600 shadow-xs",
+        dotClass: "bg-teal-600",
+    },
+    {
+        value: "S",
+        short: "S",
+        label: "Sakit",
+        activeClass: "bg-amber-500 text-white border-amber-500 shadow-xs",
+        dotClass: "bg-amber-500",
+    },
+    {
+        value: "I",
+        short: "I",
+        label: "Izin",
+        activeClass: "bg-sky-600 text-white border-sky-600 shadow-xs",
+        dotClass: "bg-sky-600",
+    },
+    {
+        value: "A",
+        short: "A",
+        label: "Alpha",
+        activeClass: "bg-rose-600 text-white border-rose-600 shadow-xs",
+        dotClass: "bg-rose-600",
+    },
+] as const
+
+function formatLocalDayName(dateStr: string): string {
+    const parts = dateStr.split("-").map(Number)
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return ""
+    const dt = new Date(parts[0], parts[1] - 1, parts[2])
+    return dt.toLocaleDateString("id-ID", { weekday: "long" })
+}
+
+function formatLocalFullDate(dateStr: string): string {
+    const parts = dateStr.split("-").map(Number)
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return dateStr
+    const dt = new Date(parts[0], parts[1] - 1, parts[2])
+    return dt.toLocaleDateString("id-ID", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+    })
 }
 
 export default function AbsensiPage() {
@@ -27,6 +88,7 @@ export default function AbsensiPage() {
 
     const [siswa, setSiswa] = useState<Siswa[]>([])
     const [absensi, setAbsensi] = useState<AbsensiData>({})
+    const [savedAbsensi, setSavedAbsensi] = useState<AbsensiData>({})
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
     const [kelas, setKelas] = useState(userKelas || 1)
@@ -48,37 +110,57 @@ export default function AbsensiPage() {
         }
     }, [canSelectKelas, userKelas])
 
-    const fetchData = useCallback(async () => {
-        try {
-            setLoading(true)
-            const [siswaRes, absensiRes] = await Promise.all([
-                fetch(`/api/siswa?kelas=${kelas}`),
-                fetch(`/api/absensi?kelas=${kelas}&tanggal=${tanggal}`)
-            ])
-            if (!siswaRes.ok || !absensiRes.ok) {
-                toast.error("Gagal memuat data absensi")
-                return
-            }
-            const siswaData = await siswaRes.json()
-            const absensiData = await absensiRes.json()
-            setSiswa(Array.isArray(siswaData) ? siswaData : [])
-            setAbsensi(
-                Array.isArray(absensiData)
-                    ? absensiData.reduce((acc: AbsensiData, a: { siswaId: string; status: string }) => {
-                          acc[a.siswaId] = a.status
-                          return acc
-                      }, {})
+    const fetchData = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                setLoading(true)
+                const [siswaRes, absensiRes] = await Promise.all([
+                    fetch(`/api/siswa?kelas=${kelas}`, { signal }),
+                    fetch(`/api/absensi?kelas=${kelas}&tanggal=${tanggal}`, { signal }),
+                ])
+                if (signal?.aborted) return
+                if (!siswaRes.ok || !absensiRes.ok) {
+                    setSiswa([])
+                    setAbsensi({})
+                    setSavedAbsensi({})
+                    toast.error("Gagal memuat data absensi")
+                    return
+                }
+                const siswaData = await siswaRes.json()
+                const absensiData = await absensiRes.json()
+                if (signal?.aborted) return
+
+                const list: Siswa[] = Array.isArray(siswaData) ? siswaData : []
+                const validIds = new Set(list.map((s) => s.id))
+                const mapped: AbsensiData = Array.isArray(absensiData)
+                    ? absensiData.reduce(
+                          (acc: AbsensiData, a: { siswaId: string; status: string }) => {
+                              if (validIds.has(a.siswaId)) {
+                                  acc[a.siswaId] = a.status
+                              }
+                              return acc
+                          },
+                          {}
+                      )
                     : {}
-            )
-        } catch {
-            toast.error("Gagal memuat data")
-        } finally {
-            setLoading(false)
-        }
-    }, [kelas, tanggal])
+
+                setSiswa(list)
+                setAbsensi(mapped)
+                setSavedAbsensi(mapped)
+            } catch (err) {
+                if (err instanceof DOMException && err.name === "AbortError") return
+                toast.error("Gagal memuat data")
+            } finally {
+                if (!signal?.aborted) setLoading(false)
+            }
+        },
+        [kelas, tanggal]
+    )
 
     useEffect(() => {
-        fetchData()
+        const controller = new AbortController()
+        fetchData(controller.signal)
+        return () => controller.abort()
     }, [fetchData])
 
     const handleStatusChange = (studentId: string, status: string) => {
@@ -86,13 +168,53 @@ export default function AbsensiPage() {
         setAbsensi((prev) => ({ ...prev, [studentId]: status }))
     }
 
+    const handleMarkAllHadir = () => {
+        if (isReadOnly || siswa.length === 0) return
+        const next: AbsensiData = {}
+        siswa.forEach((s) => {
+            next[s.id] = "H"
+        })
+        setAbsensi(next)
+        toast.success("Semua siswa ditandai Hadir")
+    }
+
+    const hasUnsavedChanges = useMemo(() => {
+        if (isReadOnly) return false
+        for (const s of siswa) {
+            if ((absensi[s.id] || "") !== (savedAbsensi[s.id] || "")) {
+                return true
+            }
+        }
+        return false
+    }, [absensi, savedAbsensi, siswa, isReadOnly])
+
+    const summary = useMemo(() => {
+        let hadir = 0
+        let sakit = 0
+        let izin = 0
+        let alpha = 0
+        let belum = 0
+        for (const s of siswa) {
+            const st = absensi[s.id]
+            if (st === "H") hadir++
+            else if (st === "S") sakit++
+            else if (st === "I") izin++
+            else if (st === "A") alpha++
+            else belum++
+        }
+        return { hadir, sakit, izin, alpha, belum, total: siswa.length }
+    }, [siswa, absensi])
+
     const handleSave = async () => {
-        if (isReadOnly) return
-        const entries = Object.entries(absensi).map(([siswaId, status]) => ({
-            siswaId,
-            status,
-            tanggal,
-        }))
+        if (isReadOnly || saving) return
+        const validIds = new Set(siswa.map((s) => s.id))
+        const entries = Object.entries(absensi)
+            .filter(([siswaId, status]) => validIds.has(siswaId) && Boolean(status))
+            .map(([siswaId, status]) => ({
+                siswaId,
+                status,
+                tanggal,
+            }))
         if (entries.length === 0) {
             toast.error("Pilih status kehadiran minimal 1 siswa terlebih dahulu")
             return
@@ -105,6 +227,11 @@ export default function AbsensiPage() {
                 body: JSON.stringify({ entries, kelas }),
             })
             if (res.ok) {
+                const nextSaved: AbsensiData = {}
+                entries.forEach((e) => {
+                    nextSaved[e.siswaId] = e.status
+                })
+                setSavedAbsensi(nextSaved)
                 toast.success("Absensi berhasil disimpan!")
             } else {
                 const err = await res.json().catch(() => null)
@@ -117,163 +244,225 @@ export default function AbsensiPage() {
         }
     }
 
-    const statusOptions = [
-        { value: "H", label: "H", color: "bg-emerald-600" },
-        { value: "S", label: "S", color: "bg-amber-600" },
-        { value: "I", label: "I", color: "bg-blue-600" },
-        { value: "A", label: "A", color: "bg-red-600" },
-    ]
+    const dayName = formatLocalDayName(tanggal)
 
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                    <div className="flex items-center gap-2">
-                        <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">Daftar Hadir Kelas {kelas}</h1>
-                        {isReadOnly && (
-                            <span className="px-2.5 py-0.5 rounded text-xs bg-purple-100 text-purple-700 font-semibold border border-purple-200">
-                                Mode Supervisi (Pemantauan)
-                            </span>
+            <PageHeader
+                eyebrow="Presensi Harian"
+                title={`Daftar Hadir Kelas ${kelas}`}
+                description={
+                    isReadOnly
+                        ? "Pemantauan status kehadiran harian siswa"
+                        : "Catat dan perbarui presensi harian siswa per tanggal efektif"
+                }
+                badge={
+                    isReadOnly ? (
+                        <StatusBadge tone="purple" dot>
+                            {isGuruMapel ? "Guru Mapel (Lihat Saja)" : "Mode Supervisi"}
+                        </StatusBadge>
+                    ) : hasUnsavedChanges ? (
+                        <StatusBadge tone="warning" dot>
+                            Belum Disimpan
+                        </StatusBadge>
+                    ) : undefined
+                }
+                actions={
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <SelectKelas
+                            value={kelas}
+                            onChange={setKelas}
+                            disabled={!canSelectKelas}
+                            label=""
+                        />
+
+                        {dayName && (
+                            <StatusBadge tone="brand" size="md">
+                                {dayName}
+                            </StatusBadge>
+                        )}
+
+                        <input
+                            type="date"
+                            aria-label="Pilih tanggal absensi"
+                            value={tanggal}
+                            onChange={(e) => setTanggal(e.target.value)}
+                            className="input-field !w-auto h-[38px] font-mono tabular-nums"
+                        />
+
+                        {!isReadOnly && (
+                            <Button
+                                variant="primary"
+                                onClick={handleSave}
+                                loading={saving}
+                                disabled={loading || siswa.length === 0}
+                                icon={
+                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                                    </svg>
+                                }
+                            >
+                                {saving ? "Menyimpan..." : "Simpan Absensi"}
+                            </Button>
                         )}
                     </div>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">
-                        {isReadOnly ? "Pemantauan status kehadiran harian siswa" : "Kelola absensi harian siswa"}
-                    </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                    {/* Class Selector untuk admin, guru_mapel, pengawas, kepsek */}
-                    {canSelectKelas ? (
-                        <div className="relative">
-                            <select
-                                value={kelas}
-                                onChange={(e) => setKelas(Number(e.target.value))}
-                                className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none"
-                            >
-                                {[1, 2, 3, 4, 5, 6].map((k) => (<option key={k} value={k}>Kelas {k}</option>))}
-                            </select>
-                            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
-                                <svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                            </div>
-                        </div>
-                    ) : (
-                        <span className="h-9 px-3 flex items-center bg-[var(--accents-2)] border border-[var(--border)] rounded-md text-sm font-medium text-[var(--foreground)]">
-                            Kelas {kelas}
-                        </span>
-                    )}
+                }
+            />
 
-                    {/* Day indicator */}
-                    <span className="h-9 px-3 flex items-center bg-blue-50 border border-blue-200 rounded-md text-sm font-semibold text-blue-700">
-                        {new Date(tanggal).toLocaleDateString("id-ID", { weekday: "long" })}
-                    </span>
-
-                    <input
-                        type="date"
-                        value={tanggal}
-                        onChange={(e) => setTanggal(e.target.value)}
-                        className="h-9 px-3 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black"
+            {/* KPI Summary Cards */}
+            {loading ? (
+                <StatCardSkeleton count={4} />
+            ) : (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <StatCard
+                        label="Hadir (H)"
+                        value={summary.hadir}
+                        hint={`Dari ${summary.total} siswa terdaftar`}
+                        tone="success"
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                        }
                     />
+                    <StatCard
+                        label="Sakit (S)"
+                        value={summary.sakit}
+                        hint="Izin sakit hari ini"
+                        tone="warning"
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
+                            </svg>
+                        }
+                    />
+                    <StatCard
+                        label="Izin (I)"
+                        value={summary.izin}
+                        hint="Keterangan izin resmi"
+                        tone="info"
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                            </svg>
+                        }
+                    />
+                    <StatCard
+                        label="Alpha (A)"
+                        value={summary.alpha}
+                        hint={summary.belum > 0 ? `${summary.belum} siswa belum diisi` : "Semua siswa sudah dicatat"}
+                        tone="danger"
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                            </svg>
+                        }
+                    />
+                </div>
+            )}
 
-                    {!isReadOnly && (
-                        <button
-                            onClick={handleSave}
-                            disabled={saving}
-                            className="h-9 px-4 bg-black text-white rounded-md text-sm font-medium hover:bg-gray-800 disabled:opacity-50 transition-colors flex items-center gap-2"
+            {/* Attendance Ledger Table */}
+            <SectionCard
+                title={`Presensi — ${formatLocalFullDate(tanggal)}`}
+                description={
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
+                        {STATUS_OPTIONS.map((s) => (
+                            <span
+                                key={s.value}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]"
+                            >
+                                <span className={`w-2 h-2 rounded-full ${s.dotClass}`} aria-hidden="true" />
+                                {s.short} = {s.label}
+                            </span>
+                        ))}
+                    </div>
+                }
+                actions={
+                    !isReadOnly && siswa.length > 0 ? (
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={handleMarkAllHadir}
+                            icon={
+                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                                    <polyline points="20 6 9 17 4 12" />
+                                </svg>
+                            }
                         >
-                            {saving ? (
-                                <>
-                                    <div className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                    <span>Menyimpan...</span>
-                                </>
-                            ) : (
-                                "Simpan Perubahan"
-                            )}
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {/* Legend & Bulk Action */}
-            <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-2 text-xs">
-                    {statusOptions.map((s) => (
-                        <div key={s.value} className="flex items-center gap-1.5 px-2 py-1 rounded-full border border-[var(--border)] bg-white">
-                            <div className={`w-2 h-2 rounded-full ${s.color.replace("bg-", "bg-").replace("600", "500")}`} />
-                            <span className="font-medium text-[var(--accents-6)]">{s.value === "H" ? "Hadir" : s.value === "S" ? "Sakit" : s.value === "I" ? "Izin" : "Alpha"}</span>
-                        </div>
-                    ))}
-                </div>
-                {!isReadOnly && (
-                    <button
-                        onClick={() => {
-                            const newAbsensi: AbsensiData = { ...absensi }
-                            siswa.forEach(s => newAbsensi[s.id] = "H")
-                            setAbsensi(newAbsensi)
-                            toast.success("Semua siswa ditandai Hadir")
-                        }}
-                        className="px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-xs font-semibold hover:bg-emerald-100 transition-colors flex items-center gap-1.5"
-                    >
-                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="2.5 6 4.5 9 9.5 3"></polyline></svg>
-                        Mark All Hadir
-                    </button>
-                )}
-            </div>
-
-            {/* Table - Turbo Card */}
-            <div className="turbo-card overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left">
-                        <thead>
-                            <tr className="border-b border-[var(--border)] bg-[var(--accents-1)]">
-                                <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-14 text-center">No</th>
-                                <th className="px-4 py-3 font-medium text-[var(--accents-5)] w-28">NIS</th>
-                                <th className="px-4 py-3 font-medium text-[var(--accents-5)]">Nama Siswa</th>
-                                <th className="px-4 py-3 font-medium text-[var(--accents-5)] text-center w-48">Status Kehadiran</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border)]">
-                            {loading ? (
-                                <tr><td colSpan={4} className="px-4 py-12 text-center text-[var(--accents-5)]">Memuat data...</td></tr>
-                            ) : siswa.length === 0 ? (
-                                <tr><td colSpan={4} className="px-4 py-12 text-center text-[var(--accents-5)]">Belum ada data siswa di kelas ini</td></tr>
-                            ) : (
-                                siswa.map((s, i) => (
-                                    <tr key={s.id} className="hover:bg-[var(--accents-1)] transition-colors">
-                                        <td className="px-4 py-2.5 text-[var(--accents-5)] text-center tabular-nums">{i + 1}</td>
-                                        <td className="px-4 py-2.5 text-[var(--foreground)] font-medium tabular-nums">{s.nis}</td>
-                                        <td className="px-4 py-2.5 text-[var(--foreground)] font-medium">{s.nama}</td>
-                                        <td className="px-4 py-2.5">
-                                            <div className="flex items-center justify-center gap-1">
-                                                {statusOptions.map((opt) => {
-                                                    const isActive = absensi[s.id] === opt.value
-                                                    return (
-                                                        <button
-                                                            key={opt.value}
-                                                            onClick={() => handleStatusChange(s.id, opt.value)}
-                                                            disabled={isReadOnly}
-                                                            className={`w-10 h-8 rounded-md flex items-center justify-center text-xs font-bold transition-all duration-150 ${isReadOnly ? 'cursor-default' : 'cursor-pointer'} ${isActive
-                                                                ? `${opt.color} text-white shadow-sm ${isReadOnly ? '' : 'scale-105'}`
-                                                                : "bg-[var(--accents-1)] text-[var(--accents-5)] hover:bg-[var(--accents-2)] hover:text-[var(--foreground)] border border-[var(--border)]"
+                            Tandai Semua Hadir
+                        </Button>
+                    ) : undefined
+                }
+                noPadding
+            >
+                {loading ? (
+                    <div className="p-4">
+                        <TableSkeleton rows={8} cols={4} />
+                    </div>
+                ) : siswa.length === 0 ? (
+                    <EmptyState
+                        title={`Belum ada siswa di Kelas ${kelas}`}
+                        description="Tambahkan data siswa terlebih dahulu melalui menu Data Siswa untuk mulai mencatat kehadiran."
+                    />
+                ) : (
+                    <div className="overflow-x-auto max-h-[68vh]">
+                        <table className="table-ledger">
+                            <thead>
+                                <tr>
+                                    <th className="w-14 text-center">No</th>
+                                    <th className="w-32">NIS</th>
+                                    <th>Nama Siswa</th>
+                                    <th className="text-center w-56">Status Kehadiran</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {siswa.map((s, i) => {
+                                    const currentStatus = absensi[s.id]
+                                    return (
+                                        <tr key={s.id}>
+                                            <td className="text-center font-mono tabular-nums text-[var(--ink-muted)]">
+                                                {i + 1}
+                                            </td>
+                                            <td className="font-mono tabular-nums text-xs font-medium text-[var(--ink-secondary)]">
+                                                {s.nis}
+                                            </td>
+                                            <td className="font-semibold text-[var(--ink-primary)]">
+                                                {s.nama}
+                                            </td>
+                                            <td>
+                                                <div className="flex items-center justify-center gap-1.5" role="group" aria-label={`Status kehadiran ${s.nama}`}>
+                                                    {STATUS_OPTIONS.map((opt) => {
+                                                        const isActive = currentStatus === opt.value
+                                                        return (
+                                                            <button
+                                                                key={opt.value}
+                                                                type="button"
+                                                                onClick={() => handleStatusChange(s.id, opt.value)}
+                                                                disabled={isReadOnly}
+                                                                aria-pressed={isActive}
+                                                                title={opt.label}
+                                                                className={`w-10 h-8 rounded-[8px] border text-xs font-bold transition-all duration-150 flex items-center justify-center ${
+                                                                    isReadOnly ? "cursor-default" : "cursor-pointer active:scale-95"
+                                                                } ${
+                                                                    isActive
+                                                                        ? opt.activeClass
+                                                                        : "bg-slate-50 text-[var(--ink-muted)] border-[var(--border-subtle)] hover:bg-slate-100 hover:text-[var(--ink-primary)]"
                                                                 }`}
-                                                            title={opt.value === "H" ? "Hadir" : opt.value === "S" ? "Sakit" : opt.value === "I" ? "Izin" : "Alpha"}
-                                                        >
-                                                            {isActive ? (
-                                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                                                            ) : (
-                                                                opt.label
-                                                            )}
-                                                        </button>
-                                                    )
-                                                })}
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+                                                            >
+                                                                {opt.short}
+                                                            </button>
+                                                        )
+                                                    })}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    )
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </SectionCard>
         </div>
     )
 }

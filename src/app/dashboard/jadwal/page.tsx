@@ -1,9 +1,18 @@
 "use client"
 
-import { useState, useEffect, useCallback, Fragment } from "react"
+import { useState, useEffect, useCallback, useMemo, Fragment, useRef } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
+import {
+    PageHeader,
+    SectionCard,
+    StatusBadge,
+    Button,
+    Modal,
+    ConfirmDialog,
+    SelectKelas,
+    TableSkeleton,
+} from "@/components/ui"
 
 const PRESET_TIMES = [
     { jam: 0, waktu: "06.25 - 07.00" },
@@ -32,6 +41,25 @@ interface ScheduleItem {
 
 const DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"]
 
+function getSubjectCardStyle(mapel: string): string {
+    const m = mapel.toLowerCase()
+    if (m.includes("upacara")) return "bg-slate-100 text-slate-800 border-l-slate-500 border-slate-200"
+    if (m.includes("indonesia")) return "bg-sky-50 text-sky-900 border-l-sky-600 border-sky-200"
+    if (m.includes("ipas")) return "bg-teal-50 text-teal-900 border-l-teal-600 border-teal-200"
+    if (m.includes("mtk") || m.includes("matematika")) return "bg-rose-50 text-rose-900 border-l-rose-600 border-rose-200"
+    if (m.includes("pancasila")) return "bg-amber-50 text-amber-950 border-l-amber-500 border-amber-200"
+    if (m.includes("seni")) return "bg-pink-50 text-pink-900 border-l-pink-600 border-pink-200"
+    if (m.includes("sunda")) return "bg-cyan-50 text-cyan-900 border-l-cyan-600 border-cyan-200"
+    if (m.includes("pai")) return "bg-emerald-50 text-emerald-900 border-l-emerald-600 border-emerald-200"
+    if (m.includes("pjok") || m.includes("senam")) return "bg-orange-50 text-orange-900 border-l-orange-500 border-orange-200"
+    if (m.includes("inggris")) return "bg-indigo-50 text-indigo-900 border-l-indigo-600 border-indigo-200"
+    if (m.includes("p5")) return "bg-lime-50 text-lime-950 border-l-lime-600 border-lime-200"
+    if (m.includes("kaulinan")) return "bg-yellow-50 text-yellow-950 border-l-yellow-500 border-yellow-200"
+    if (m.includes("koding")) return "bg-violet-50 text-violet-900 border-l-violet-600 border-violet-200"
+    if (m.includes("literasi")) return "bg-[var(--brand-soft)] text-[var(--brand-primary)] border-l-[var(--brand-primary)] border-[#c9ddea]"
+    return "bg-white text-[var(--ink-primary)] border-l-slate-400 border-[var(--border-subtle)]"
+}
+
 export default function JadwalPage() {
     const { data: session } = useSession()
     const isAdmin = session?.user?.role === "admin"
@@ -41,17 +69,23 @@ export default function JadwalPage() {
     const isGuru = session?.user?.role === "guru" || isGuruMapel
     const canSelectKelas = isAdmin || isGuruMapel || isPengawas || isKepsek
     const isReadOnly = isPengawas || isKepsek
+    const canEdit = !isReadOnly && (isAdmin || isGuru)
     const userKelas = session?.user?.kelas
 
     const [kelas, setKelas] = useState<number>(userKelas || 1)
     const [semester, setSemester] = useState<number>(1)
     const [copying, setCopying] = useState(false)
+    const [saving, setSaving] = useState(false)
+    const [deleting, setDeleting] = useState(false)
+    const initializedSemesterRef = useRef(false)
 
     // Load active semester from master settings
     useEffect(() => {
+        if (initializedSemesterRef.current) return
+        initializedSemesterRef.current = true
         fetch("/api/settings/school")
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
                 if (data?.semesterAktif) {
                     setSemester(Number(data.semesterAktif))
                 }
@@ -59,7 +93,7 @@ export default function JadwalPage() {
             .catch(() => {})
     }, [])
 
-    // Lock kelas untuk wali kelas biasa; izinkan admin, pengawas, kepsek, guru_mapel pilih kelas (hanya inisialisasi, tanpa mengunci dropdown)
+    // Lock kelas untuk wali kelas biasa; izinkan admin, pengawas, kepsek, guru_mapel pilih kelas
     useEffect(() => {
         if (!canSelectKelas && userKelas) {
             setKelas(userKelas)
@@ -78,61 +112,73 @@ export default function JadwalPage() {
         }
     }, [canSelectKelas, userKelas])
 
-
     const [schedule, setSchedule] = useState<ScheduleItem[]>([])
-    const [loading, setLoading] = useState(false)
+    const [loading, setLoading] = useState(true)
     const [isModalOpen, setIsModalOpen] = useState(false)
     const [editingItem, setEditingItem] = useState<Partial<ScheduleItem> | null>(null)
 
     // Delete confirmation
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
     const [itemToDelete, setItemToDelete] = useState<string | null>(null)
+    const [pendingCopyFromSem, setPendingCopyFromSem] = useState<number | null>(null)
 
-
-    const fetchSchedule = useCallback(async () => {
-        try {
-            setLoading(true)
-            const res = await fetch(`/api/jadwal?kelas=${kelas}&semester=${semester}`)
-            if (res.ok) {
-                const data = await res.json()
-                setSchedule(data)
+    const fetchSchedule = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                setLoading(true)
+                const res = await fetch(
+                    `/api/jadwal?kelas=${kelas}&semester=${semester}`,
+                    { signal }
+                )
+                if (signal?.aborted) return
+                if (res.ok) {
+                    const data = await res.json()
+                    if (!signal?.aborted) setSchedule(Array.isArray(data) ? data : [])
+                } else {
+                    setSchedule([])
+                    toast.error("Gagal memuat jadwal")
+                }
+            } catch (err) {
+                if (err instanceof DOMException && err.name === "AbortError") return
+                toast.error("Gagal memuat jadwal")
+            } finally {
+                if (!signal?.aborted) setLoading(false)
             }
-        } catch {
-            toast.error("Gagal memuat jadwal")
-        } finally {
-            setLoading(false)
-        }
-    }, [kelas, semester])
+        },
+        [kelas, semester]
+    )
 
     useEffect(() => {
-        if (kelas) fetchSchedule()
-    }, [fetchSchedule, kelas, semester])
+        if (!kelas) return
+        const controller = new AbortController()
+        fetchSchedule(controller.signal)
+        return () => controller.abort()
+    }, [fetchSchedule, kelas])
 
-    // Use Preset Times for rows
-    const rows = PRESET_TIMES
+    const scheduleMap = useMemo(() => {
+        const map = new Map<string, ScheduleItem>()
+        for (const item of schedule) {
+            map.set(`${item.hari}-${item.jamKe}`, item)
+        }
+        return map
+    }, [schedule])
 
-    const getScheduleItem = (day: string, jam: number) => {
-        return schedule.find(s => s.hari === day && s.jamKe === jam)
-    }
+    const getScheduleItem = (day: string, jam: number) => scheduleMap.get(`${day}-${jam}`)
 
-    // Helper to get time text for a row (take from preset or data)
     const getTimeForRow = (jam: number) => {
-        const preset = PRESET_TIMES.find(p => p.jam === jam)
+        const preset = PRESET_TIMES.find((p) => p.jam === jam)
         if (preset) return preset.waktu
-
-        const item = schedule.find(s => s.jamKe === jam && s.waktu)
+        const item = schedule.find((s) => s.jamKe === jam && s.waktu)
         return item ? item.waktu : ""
     }
 
     const handleCellClick = (day: string, jam: number) => {
-        if (isReadOnly || (!isAdmin && !isGuru)) return // View only for supervisor/kepsek
+        if (!canEdit) return
 
         const existing = getScheduleItem(day, jam)
         if (existing) {
             setEditingItem(existing)
         } else {
-            // New item
-            // Try to pre-fill time from other cells in this row
             const existingTime = getTimeForRow(jam)
             setEditingItem({
                 kelas,
@@ -149,24 +195,33 @@ export default function JadwalPage() {
 
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault()
-        if (isReadOnly || !editingItem || !editingItem.mapel) return
+        if (!canEdit || !editingItem || saving) return
+        if (!editingItem.mapel?.trim()) {
+            toast.error("Mata pelajaran wajib diisi")
+            return
+        }
 
+        setSaving(true)
         try {
             const payload = {
                 ...editingItem,
-                kelas, // Ensure current class is used
+                mapel: editingItem.mapel.trim(),
+                waktu: editingItem.waktu?.trim() || "",
+                guru: editingItem.guru?.trim() || null,
+                kelas,
                 semester,
             }
 
             const res = await fetch("/api/jadwal", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(payload),
             })
 
             if (res.ok) {
                 toast.success("Jadwal berhasil disimpan")
                 setIsModalOpen(false)
+                setEditingItem(null)
                 fetchSchedule()
             } else {
                 const err = await res.json().catch(() => null)
@@ -174,11 +229,14 @@ export default function JadwalPage() {
             }
         } catch {
             toast.error("Terjadi kesalahan")
+        } finally {
+            setSaving(false)
         }
     }
 
     const handleDelete = async () => {
-        if (isReadOnly || !itemToDelete) return
+        if (!canEdit || !itemToDelete || deleting) return
+        setDeleting(true)
         try {
             const res = await fetch(`/api/jadwal?id=${itemToDelete}`, { method: "DELETE" })
             if (res.ok) {
@@ -186,6 +244,7 @@ export default function JadwalPage() {
                 setIsDeleteModalOpen(false)
                 setIsModalOpen(false)
                 setEditingItem(null)
+                setItemToDelete(null)
                 fetchSchedule()
             } else {
                 const err = await res.json().catch(() => null)
@@ -193,27 +252,25 @@ export default function JadwalPage() {
             }
         } catch {
             toast.error("Terjadi kesalahan")
+        } finally {
+            setDeleting(false)
         }
     }
 
-    // Additional Delete trigger from Edit Modal
     const promptDelete = (id: string) => {
-        if (isReadOnly) return
+        if (!canEdit) return
         setItemToDelete(id)
         setIsDeleteModalOpen(true)
     }
 
-    const [pendingCopyFromSem, setPendingCopyFromSem] = useState<number | null>(null)
-
     const handleCopyFromSemester = (fromSem: number) => {
-        if (isReadOnly || (!isAdmin && !isGuru)) return
+        if (!canEdit) return
         setPendingCopyFromSem(fromSem)
     }
 
     const executeCopyFromSemester = async () => {
-        if (pendingCopyFromSem === null) return
+        if (pendingCopyFromSem === null || copying) return
         const fromSem = pendingCopyFromSem
-        setPendingCopyFromSem(null)
         try {
             setCopying(true)
             const res = await fetch("/api/jadwal", {
@@ -223,12 +280,13 @@ export default function JadwalPage() {
                     action: "copy_semester",
                     fromSemester: fromSem,
                     toSemester: semester,
-                    kelas
-                })
+                    kelas,
+                }),
             })
-            const data = await res.json()
+            const data = await res.json().catch(() => ({}))
             if (res.ok) {
                 toast.success(data.message || "Jadwal berhasil disalin")
+                setPendingCopyFromSem(null)
                 fetchSchedule()
             } else {
                 toast.error(data.error || "Gagal menyalin jadwal")
@@ -241,301 +299,367 @@ export default function JadwalPage() {
     }
 
     const handleExport = () => {
-        window.open(`/api/jadwal/export?kelas=${kelas}&semester=${semester}`, '_blank')
-    }
-
-    const getSubjectColor = (mapel: string) => {
-        const m = mapel.toLowerCase()
-        // Format: BG Strong, Text White for high contrast
-        if (m.includes("upacara")) return "bg-gray-600 text-white"
-        if (m.includes("indonesia")) return "bg-blue-600 text-white"
-        if (m.includes("ipas")) return "bg-emerald-600 text-white"
-        if (m.includes("mtk") || m.includes("matematika")) return "bg-red-600 text-white"
-        if (m.includes("pancasila")) return "bg-amber-500 text-black" // Yellow needs black text for contrast
-        if (m.includes("seni")) return "bg-pink-600 text-white"
-        if (m.includes("sunda")) return "bg-cyan-600 text-white"
-        if (m.includes("pai")) return "bg-green-600 text-white"
-        if (m.includes("pjok") || m.includes("senam")) return "bg-orange-500 text-white"
-        if (m.includes("inggris")) return "bg-indigo-600 text-white"
-        if (m.includes("p5")) return "bg-lime-600 text-white"
-        if (m.includes("kaulinan")) return "bg-yellow-600 text-white"
-        if (m.includes("koding")) return "bg-violet-600 text-white"
-        if (m.includes("literasi")) return "bg-sky-600 text-white"
-        return "bg-white text-gray-900 border-l-4 border-gray-300" // Fallback
+        window.open(`/api/jadwal/export?kelas=${kelas}&semester=${semester}`, "_blank")
     }
 
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                    <div className="flex items-center gap-2">
-                        <h1 className="text-2xl font-bold tracking-tight text-[var(--foreground)]">Jadwal Pelajaran Kelas {kelas}</h1>
-                        <span className="px-2 py-0.5 rounded text-xs bg-blue-100 text-blue-700 font-semibold border border-blue-200">
+            <PageHeader
+                eyebrow="Penjadwalan KBM"
+                title={`Jadwal Pelajaran Kelas ${kelas}`}
+                description={
+                    isReadOnly
+                        ? "Pemantauan jadwal mata pelajaran mingguan (Senin – Jumat)"
+                        : "Klik slot mana saja pada matriks jadwal untuk menambah atau mengubah mata pelajaran"
+                }
+                badge={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge tone="brand" dot>
                             Semester {semester}
-                        </span>
+                        </StatusBadge>
+                        {!loading && (
+                            <StatusBadge tone="neutral">
+                                {schedule.length} slot terisi
+                            </StatusBadge>
+                        )}
                         {isReadOnly && (
-                            <span className="px-2.5 py-0.5 rounded text-xs bg-purple-100 text-purple-700 font-semibold border border-purple-200">
-                                Mode Supervisi (Hanya Lihat)
-                            </span>
+                            <StatusBadge tone="purple" dot>
+                                Mode Supervisi
+                            </StatusBadge>
                         )}
                     </div>
-                    <p className="text-sm text-[var(--accents-5)] mt-1">
-                        {isReadOnly ? "Pemantauan jadwal mata pelajaran mingguan (Senin - Jumat)" : "Atur jadwal mata pelajaran mingguan (Senin - Jumat)"}
-                    </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                    {/* Class selector */}
-                    {canSelectKelas ? (
-                        <div className="relative">
-                            <select
-                                value={kelas}
-                                onChange={(e) => setKelas(Number(e.target.value))}
-                                className="h-9 pl-3 pr-8 bg-white border border-[var(--border)] rounded-md text-sm text-[var(--foreground)] outline-none focus:ring-1 focus:ring-black cursor-pointer appearance-none"
+                }
+                actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                        <SelectKelas
+                            value={kelas}
+                            onChange={setKelas}
+                            disabled={!canSelectKelas}
+                            label=""
+                        />
+
+                        {/* Semester Switcher */}
+                        <div className="inline-flex rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs">
+                            <button
+                                type="button"
+                                onClick={() => setSemester(1)}
+                                className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
+                                    semester === 1
+                                        ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                        : "text-[var(--ink-secondary)] hover:bg-slate-100"
+                                }`}
                             >
-                                {[1, 2, 3, 4, 5, 6].map((k) => (<option key={k} value={k}>Kelas {k}</option>))}
-                            </select>
-                            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--accents-5)]">
-                                <svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                            </div>
+                                Semester 1
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSemester(2)}
+                                className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
+                                    semester === 2
+                                        ? "bg-[var(--brand-primary)] text-white shadow-2xs"
+                                        : "text-[var(--ink-secondary)] hover:bg-slate-100"
+                                }`}
+                            >
+                                Semester 2
+                            </button>
                         </div>
-                    ) : (
-                        <span className="h-9 px-3 flex items-center bg-[var(--accents-2)] border border-[var(--border)] rounded-md text-sm font-medium text-[var(--foreground)]">
-                            Kelas {kelas}
-                        </span>
-                    )}
 
-                    {/* Semester Switcher */}
-                    <div className="flex rounded-md border border-[var(--border)] overflow-hidden bg-white shadow-sm">
-                        <button
-                            type="button"
-                            onClick={() => setSemester(1)}
-                            className={`px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
-                                semester === 1
-                                    ? "bg-black text-white"
-                                    : "text-[var(--foreground)] hover:bg-[var(--accents-1)]"
-                            }`}
+                        <Button
+                            variant="success"
+                            onClick={handleExport}
+                            icon={
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <polyline points="7 10 12 15 17 10" />
+                                    <line x1="12" y1="15" x2="12" y2="3" />
+                                </svg>
+                            }
                         >
-                            Semester 1
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setSemester(2)}
-                            className={`px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
-                                semester === 2
-                                    ? "bg-black text-white"
-                                    : "text-[var(--foreground)] hover:bg-[var(--accents-1)]"
-                            }`}
-                        >
-                            Semester 2
-                        </button>
+                            Export Excel
+                        </Button>
                     </div>
-
-                    <button
-                        onClick={handleExport}
-                        className="h-9 px-4 bg-emerald-600 text-white rounded-md text-sm font-medium hover:bg-emerald-700 transition-colors flex items-center gap-2"
-                    >
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                            <polyline points="7 10 12 15 17 10" />
-                            <line x1="12" y1="15" x2="12" y2="3" />
-                        </svg>
-                        Export Excel
-                    </button>
-                </div>
-            </div>
+                }
+            />
 
             {/* Empty Semester Notification & Copy Action */}
             {schedule.length === 0 && !loading && (
-                <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 text-sm">
-                    <div className="flex items-center gap-2">
-                        <span className="text-lg">ℹ️</span>
+                <div className="p-4 rounded-[14px] bg-amber-50/80 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950 text-sm">
+                    <div className="flex items-start gap-2.5">
+                        <svg className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
                         <span>
-                            Belum ada jadwal pelajaran untuk <strong>Kelas {kelas} - Semester {semester}</strong>. Anda dapat mengklik slot kosong di tabel atau menyalin dari semester lain.
+                            Belum ada jadwal pelajaran untuk{" "}
+                            <strong>
+                                Kelas {kelas} – Semester {semester}
+                            </strong>
+                            . Klik slot kosong di tabel atau salin dari semester lain.
                         </span>
                     </div>
-                    {!isReadOnly && !isGuruMapel && (isAdmin || isGuru) && (
-                        <button
-                            type="button"
+                    {canEdit && !isGuruMapel && (
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={copying}
                             onClick={() => handleCopyFromSemester(semester === 1 ? 2 : 1)}
-                            disabled={copying}
-                            className="px-3 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded hover:bg-amber-700 transition disabled:opacity-50 whitespace-nowrap self-start sm:self-auto cursor-pointer"
+                            className="shrink-0"
                         >
-                            {copying ? "Menyalin..." : `Salin dari Semester ${semester === 1 ? 2 : 1}`}
-                        </button>
+                            {copying
+                                ? "Menyalin..."
+                                : `Salin dari Semester ${semester === 1 ? 2 : 1}`}
+                        </Button>
                     )}
                 </div>
             )}
 
-            {/* Schedule Grid */}
-            <div className="turbo-card overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-sm border-collapse">
-                        <thead>
-                            <tr className="bg-[var(--accents-1)]">
-                                <th className="border border-[var(--border)] px-2 py-2 font-medium text-[var(--accents-5)] w-12 text-center text-xs">Jam</th>
-                                <th className="border border-[var(--border)] px-2 py-2 font-medium text-[var(--accents-5)] w-24 text-center text-xs">Waktu</th>
-                                {DAYS.map(day => (
-                                    <th key={day} className="border border-[var(--border)] px-2 py-2 font-medium text-[var(--foreground)] text-center min-w-[100px] text-sm">
-                                        {day}
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows.map((row) => (
-                                <Fragment key={row.jam}>
-                                    {/* Insert Break after Jam 4 */}
-                                    {row.jam === 5 && (
-                                        <tr className="bg-[var(--accents-2)]">
-                                            <td className="border border-[var(--border)] px-2 py-2 text-center font-bold text-[var(--accents-6)] bg-gray-200" colSpan={2}>
-                                                09.20 - 09.40
-                                            </td>
-                                            <td className="border border-[var(--border)] px-2 py-2 text-center font-bold text-[var(--accents-6)] bg-gray-200 tracking-widest" colSpan={5}>
-                                                ISTIRAHAT
-                                            </td>
-                                        </tr>
-                                    )}
-                                    <tr key={row.jam} className="hover:bg-gray-50">
-                                        <td className="border border-[var(--border)] px-2 py-3 text-center font-bold text-[var(--accents-4)]">
-                                            {row.jam === 0 ? "" : row.jam}
-                                        </td>
-                                        <td className="border border-[var(--border)] px-2 py-3 text-center text-[var(--accents-6)] text-xs">
-                                            {row.waktu}
-                                        </td>
-                                        {DAYS.map(day => {
-                                            const item = getScheduleItem(day, row.jam)
-                                            return (
-                                                <td
-                                                    key={day}
-                                                    onClick={() => handleCellClick(day, row.jam)}
-                                                    className={`border border-[var(--border)] px-2 py-2 cursor-pointer transition-colors relative group h-20 align-top
-                                                        ${item ? `${getSubjectColor(item.mapel)} hover:brightness-95` : 'bg-gray-50/50 hover:bg-gray-100'}
-                                                    `}
-                                                >
-                                                    {item ? (
-                                                        <div className="flex flex-col h-full justify-center text-center gap-1">
-                                                            <span className="font-semibold line-clamp-2 leading-tight">
-                                                                {item.mapel}
-                                                            </span>
-                                                            {item.guru && (
-                                                                <span className="text-[10px] opacity-75 italic line-clamp-1">
-                                                                    ({item.guru})
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    ) : (
-                                                        <div className="w-full h-full flex items-center justify-center opacity-40 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                                                            <span className="text-xs text-[var(--accents-4)]" aria-hidden="true">+</span>
-                                                        </div>
-                                                    )}
-                                                </td>
-                                            )
-                                        })}
-                                    </tr>
-                                </Fragment>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            {/* Edit/Add Modal */}
-            {isModalOpen && editingItem && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                    <div className="bg-white rounded-lg shadow-xl w-full max-w-md overflow-hidden">
-                        <form onSubmit={handleSave}>
-                            <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center">
-                                <h3 className="font-bold text-lg">
-                                    {editingItem.id ? "Edit Jadwal" : "Tambah Jadwal"}
-                                </h3>
-                                <button type="button" onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-black">✕</button>
-                            </div>
-
-                            <div className="p-6 space-y-4">
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Hari</label>
-                                        <input type="text" value={editingItem.hari} disabled className="w-full px-3 py-2 bg-gray-100 border rounded-md text-sm text-gray-700" />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Jam Ke (0-9)</label>
-                                        <input type="number" min={0} max={9} value={editingItem.jamKe}
-                                            onChange={e => setEditingItem({ ...editingItem, jamKe: Math.min(9, Math.max(0, Number(e.target.value))) })}
-                                            className="w-full px-3 py-2 border rounded-md text-sm focus:ring-1 focus:ring-black outline-none"
-                                        />
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Waktu (Contoh: 07:00 - 07:35)</label>
-                                    <input
-                                        type="text"
-                                        value={editingItem.waktu || ""}
-                                        onChange={e => setEditingItem({ ...editingItem, waktu: e.target.value })}
-                                        className="w-full px-3 py-2 border rounded-md text-sm focus:ring-1 focus:ring-black outline-none"
-                                        placeholder="HH:MM - HH:MM"
-                                        required
-                                    />
-                                    <p className="text-[10px] text-gray-400 mt-1">* Waktu ini berlaku untuk slot {editingItem.hari} jam ke-{editingItem.jamKe ?? "?"}</p>
-                                </div>
-
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Mata Pelajaran</label>
-                                    <input
-                                        type="text"
-                                        value={editingItem.mapel || ""}
-                                        onChange={e => setEditingItem({ ...editingItem, mapel: e.target.value })}
-                                        className="w-full px-3 py-2 border rounded-md text-sm focus:ring-1 focus:ring-black outline-none"
-                                        placeholder="Contoh: Matematika"
-                                        required
-                                    />
-                                </div>
-
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Guru (Opsional)</label>
-                                    <input
-                                        type="text"
-                                        value={editingItem.guru || ""}
-                                        onChange={e => setEditingItem({ ...editingItem, guru: e.target.value })}
-                                        className="w-full px-3 py-2 border rounded-md text-sm focus:ring-1 focus:ring-black outline-none"
-                                        placeholder="Nama Guru Pengampu"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-between">
-                                {editingItem.id ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => promptDelete(editingItem.id!)}
-                                        className="px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-md transition-colors"
-                                    >
-                                        Hapus
-                                    </button>
-                                ) : (
-                                    <div></div>
-                                )}
-                                <div className="flex gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsModalOpen(false)}
-                                        className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200 rounded-md transition-colors"
-                                    >
-                                        Batal
-                                    </button>
-                                    <button
-                                        type="submit"
-                                        className="px-4 py-2 text-sm font-medium text-white bg-black hover:bg-gray-800 rounded-md transition-colors"
-                                    >
-                                        Simpan
-                                    </button>
-                                </div>
-                            </div>
-                        </form>
+            {/* Schedule Matrix */}
+            <SectionCard
+                title={`Matriks Jadwal Mingguan — Kelas ${kelas} (Semester ${semester})`}
+                description={
+                    canEdit
+                        ? "Klik sel untuk mengisi atau menyunting jadwal; jam istirahat pukul 09.20 – 09.40 WIB"
+                        : "Tampilan baca-saja jadwal KBM mingguan"
+                }
+                noPadding
+            >
+                {loading ? (
+                    <div className="p-4">
+                        <TableSkeleton rows={9} cols={7} />
                     </div>
-                </div>
-            )}
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm border-collapse">
+                            <thead>
+                                <tr className="bg-slate-50 border-b border-[var(--border-subtle)]">
+                                    <th className="border-r border-[var(--border-subtle)] px-2.5 py-3 font-bold text-[11px] uppercase tracking-wider text-[var(--ink-muted)] w-12 text-center">
+                                        Jam
+                                    </th>
+                                    <th className="border-r border-[var(--border-subtle)] px-3 py-3 font-bold text-[11px] uppercase tracking-wider text-[var(--ink-muted)] w-28 text-center">
+                                        Waktu
+                                    </th>
+                                    {DAYS.map((day) => (
+                                        <th
+                                            key={day}
+                                            className="border-r last:border-r-0 border-[var(--border-subtle)] px-3 py-3 font-display font-bold text-[var(--ink-primary)] text-center min-w-[140px] text-sm"
+                                        >
+                                            {day}
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--border-subtle)] bg-white">
+                                {PRESET_TIMES.map((row) => (
+                                    <Fragment key={row.jam}>
+                                        {row.jam === 5 && (
+                                            <tr className="bg-slate-100/90">
+                                                <td
+                                                    className="border-r border-[var(--border-subtle)] px-2 py-2 text-center font-mono text-xs font-bold tabular-nums text-[var(--ink-secondary)]"
+                                                    colSpan={2}
+                                                >
+                                                    09.20 – 09.40
+                                                </td>
+                                                <td
+                                                    className="px-2 py-2 text-center text-xs font-bold uppercase tracking-[0.2em] text-[var(--ink-muted)]"
+                                                    colSpan={5}
+                                                >
+                                                    Istirahat
+                                                </td>
+                                            </tr>
+                                        )}
+                                        <tr className="hover:bg-slate-50/50 transition-colors">
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2 text-center font-mono font-bold tabular-nums text-xs text-[var(--ink-muted)]">
+                                                {row.jam === 0 ? "0" : row.jam}
+                                            </td>
+                                            <td className="border-r border-[var(--border-subtle)] px-2 py-2 text-center font-mono tabular-nums text-xs text-[var(--ink-secondary)] whitespace-nowrap">
+                                                {row.waktu}
+                                            </td>
+                                            {DAYS.map((day) => {
+                                                const item = getScheduleItem(day, row.jam)
+                                                return (
+                                                    <td
+                                                        key={day}
+                                                        onClick={
+                                                            canEdit
+                                                                ? () => handleCellClick(day, row.jam)
+                                                                : undefined
+                                                        }
+                                                        className={`border-r last:border-r-0 border-[var(--border-subtle)] p-1.5 align-middle h-[72px] group ${
+                                                            canEdit
+                                                                ? "cursor-pointer hover:bg-slate-50"
+                                                                : "cursor-default"
+                                                        }`}
+                                                    >
+                                                        {item ? (
+                                                            <div
+                                                                className={`h-full min-h-[58px] px-2.5 py-2 rounded-[9px] border border-l-[3px] flex flex-col justify-center text-left transition-all ${getSubjectCardStyle(
+                                                                    item.mapel
+                                                                )} ${
+                                                                    canEdit
+                                                                        ? "group-hover:shadow-xs group-hover:brightness-[0.98]"
+                                                                        : ""
+                                                                }`}
+                                                            >
+                                                                <span className="text-xs font-bold leading-snug line-clamp-2">
+                                                                    {item.mapel}
+                                                                </span>
+                                                                {item.guru && (
+                                                                    <span className="text-[10.5px] opacity-80 truncate mt-0.5">
+                                                                        {item.guru}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        ) : canEdit ? (
+                                                            <div className="w-full h-full min-h-[58px] rounded-[9px] border border-dashed border-transparent group-hover:border-[var(--border-strong)] group-hover:bg-slate-50/80 flex items-center justify-center transition-all">
+                                                                <span
+                                                                    className="text-xs font-semibold text-slate-300 group-hover:text-[var(--brand-primary)] transition-colors"
+                                                                    aria-hidden="true"
+                                                                >
+                                                                    + Tambah
+                                                                </span>
+                                                            </div>
+                                                        ) : (
+                                                            <div className="w-full h-full min-h-[58px] flex items-center justify-center text-slate-200 text-xs">
+                                                                —
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                )
+                                            })}
+                                        </tr>
+                                    </Fragment>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </SectionCard>
+
+            {/* Edit / Add Modal */}
+            <Modal
+                isOpen={isModalOpen && Boolean(editingItem)}
+                onClose={() => {
+                    setIsModalOpen(false)
+                    setEditingItem(null)
+                }}
+                title={editingItem?.id ? "Edit Slot Jadwal" : "Tambah Slot Jadwal"}
+                description={`Kelas ${kelas} • Semester ${semester}`}
+                maxWidth="md"
+            >
+                {editingItem && (
+                    <form onSubmit={handleSave} className="space-y-4">
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                                    Hari
+                                </label>
+                                <input
+                                    type="text"
+                                    value={editingItem.hari || ""}
+                                    disabled
+                                    className="input-field bg-slate-100 text-[var(--ink-muted)] font-semibold"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                                    Jam Ke (0–9)
+                                </label>
+                                <input
+                                    type="number"
+                                    min={0}
+                                    max={9}
+                                    value={editingItem.jamKe ?? 0}
+                                    onChange={(e) =>
+                                        setEditingItem({
+                                            ...editingItem,
+                                            jamKe: Math.min(9, Math.max(0, Number(e.target.value) || 0)),
+                                        })
+                                    }
+                                    className="input-field font-mono tabular-nums"
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                                Waktu (Contoh: 07.00 - 07.35)
+                            </label>
+                            <input
+                                type="text"
+                                value={editingItem.waktu || ""}
+                                onChange={(e) =>
+                                    setEditingItem({ ...editingItem, waktu: e.target.value })
+                                }
+                                className="input-field font-mono"
+                                placeholder="HH.MM - HH.MM"
+                                required
+                            />
+                            <p className="text-[11px] text-[var(--ink-muted)] mt-1">
+                                Berlaku untuk slot {editingItem.hari} jam ke-{editingItem.jamKe ?? "?"}
+                            </p>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                                Mata Pelajaran
+                            </label>
+                            <input
+                                type="text"
+                                value={editingItem.mapel || ""}
+                                onChange={(e) =>
+                                    setEditingItem({ ...editingItem, mapel: e.target.value })
+                                }
+                                className="input-field"
+                                placeholder="Contoh: Matematika"
+                                required
+                            />
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                                Guru Pengampu (Opsional)
+                            </label>
+                            <input
+                                type="text"
+                                value={editingItem.guru || ""}
+                                onChange={(e) =>
+                                    setEditingItem({ ...editingItem, guru: e.target.value })
+                                }
+                                className="input-field"
+                                placeholder="Nama Guru Pengampu"
+                            />
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                            {editingItem.id ? (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => promptDelete(editingItem.id!)}
+                                    className="!text-rose-600 hover:!bg-rose-50"
+                                >
+                                    Hapus Slot
+                                </Button>
+                            ) : (
+                                <span />
+                            )}
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    variant="outline"
+                                    onClick={() => {
+                                        setIsModalOpen(false)
+                                        setEditingItem(null)
+                                    }}
+                                >
+                                    Batal
+                                </Button>
+                                <Button type="submit" variant="primary" loading={saving}>
+                                    {saving ? "Menyimpan..." : "Simpan"}
+                                </Button>
+                            </div>
+                        </div>
+                    </form>
+                )}
+            </Modal>
 
             <ConfirmDialog
                 open={isDeleteModalOpen}
@@ -543,9 +667,14 @@ export default function JadwalPage() {
                 message="Slot jadwal ini akan dihapus permanen. Tindakan ini tidak dapat dibatalkan."
                 confirmLabel="Ya, Hapus"
                 variant="danger"
+                loading={deleting}
                 onConfirm={handleDelete}
-                onCancel={() => setIsDeleteModalOpen(false)}
+                onCancel={() => {
+                    setIsDeleteModalOpen(false)
+                    setItemToDelete(null)
+                }}
             />
+
             <ConfirmDialog
                 open={pendingCopyFromSem !== null}
                 title="Salin Jadwal Antar Semester"

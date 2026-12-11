@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
-import { canTeachMapel, isReadOnlyRole } from "@/lib/security"
+import { canTeachMapel, hasActiveSession, isReadOnlyRole } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic"
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -60,13 +60,11 @@ export async function POST(request: NextRequest) {
         const queryDateStart = new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0))
         const queryDateEnd = new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999))
 
-        // Ambil data absensi siswa pada tanggal dan kelas tersebut
+        // Ambil data absensi siswa pada tanggal dan kelas tersebut (hindari bleed lintas kelas/nonaktif)
         const absensiList = await prisma.absensi.findMany({
             where: {
-                OR: [
-                    { kelas: kelasNum },
-                    { siswa: { kelas: kelasNum } },
-                ],
+                kelas: kelasNum,
+                siswa: { status: { not: "nonaktif" } },
                 tanggal: {
                     gte: queryDateStart,
                     lte: queryDateEnd,

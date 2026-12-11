@@ -3,17 +3,13 @@
 import React, { useState, useRef } from "react"
 import toast from "react-hot-toast"
 import { MyAccount } from "./types"
-import { Chevron, Field } from "./SharedUI"
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog"
+import { Field } from "./SharedUI"
+import { SectionCard, Button, StatusBadge, ConfirmDialog } from "@/components/ui"
 
 interface MyAccountSectionProps {
     myAccount: MyAccount
     setMyAccount: React.Dispatch<React.SetStateAction<MyAccount>>
-    expanded: boolean
-    onToggle: () => void
     isAdmin: boolean
-    saving: boolean
-    setSaving: (saving: boolean) => void
     updateSession: (data?: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -59,20 +55,31 @@ function compressImage(file: File, maxWidth = 400, maxHeight = 400, quality = 0.
     })
 }
 
+function EyeIcon({ visible }: { visible: boolean }) {
+    return visible ? (
+        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" />
+        </svg>
+    ) : (
+        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+    )
+}
+
 export function MyAccountSection({
     myAccount,
     setMyAccount,
-    expanded,
-    onToggle,
     isAdmin,
-    saving,
-    setSaving,
     updateSession,
 }: MyAccountSectionProps) {
+    const [saving, setSaving] = useState(false)
     const [uploadingFoto, setUploadingFoto] = useState(false)
     const [showCurrentPw, setShowCurrentPw] = useState(false)
     const [showNewPw, setShowNewPw] = useState(false)
     const [showConfirmPw, setShowConfirmPw] = useState(false)
+    const [confirmDeletePhoto, setConfirmDeletePhoto] = useState(false)
     const fileInputRef = useRef<HTMLInputElement>(null)
 
     const handleFotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -81,11 +88,13 @@ export function MyAccountSection({
 
         if (file.size > 2 * 1024 * 1024) {
             toast.error("Ukuran foto maksimal 2MB")
+            e.target.value = ""
             return
         }
 
         if (!file.type.startsWith("image/")) {
             toast.error("Format berkas harus berupa gambar (JPG, PNG, atau WEBP)")
+            e.target.value = ""
             return
         }
 
@@ -99,12 +108,12 @@ export function MyAccountSection({
                 body: JSON.stringify({ fotoProfilUrl: compressedDataUrl }),
             })
 
-            const saveData = await saveRes.json()
+            const saveData = await saveRes.json().catch(() => ({}))
             if (!saveRes.ok) {
                 throw new Error(saveData.error || "Gagal menyimpan foto profil")
             }
 
-            setMyAccount(prev => ({ ...prev, fotoProfilUrl: compressedDataUrl }))
+            setMyAccount((prev) => ({ ...prev, fotoProfilUrl: compressedDataUrl }))
             await updateSession({ fotoProfilUrl: compressedDataUrl })
             toast.success("Foto profil berhasil diperbarui!")
         } catch (error: unknown) {
@@ -116,15 +125,8 @@ export function MyAccountSection({
         }
     }
 
-    const [confirmDeletePhoto, setConfirmDeletePhoto] = useState(false)
-
-    const handleHapusFoto = () => {
-        setConfirmDeletePhoto(true)
-    }
-
     const executeHapusFoto = async () => {
         setConfirmDeletePhoto(false)
-
         try {
             setUploadingFoto(true)
             const res = await fetch("/api/settings/my-account", {
@@ -135,7 +137,7 @@ export function MyAccountSection({
 
             if (!res.ok) throw new Error("Gagal menghapus foto profil")
 
-            setMyAccount(prev => ({ ...prev, fotoProfilUrl: "" }))
+            setMyAccount((prev) => ({ ...prev, fotoProfilUrl: "" }))
             await updateSession({ fotoProfilUrl: null })
             toast.success("Foto profil berhasil dihapus")
         } catch (error: unknown) {
@@ -145,7 +147,10 @@ export function MyAccountSection({
         }
     }
 
-    const handleSaveMyAccount = async () => {
+    const handleSaveMyAccount = async (e: React.FormEvent) => {
+        e.preventDefault()
+        if (saving) return
+
         if (myAccount.newPassword) {
             if (myAccount.newPassword.length < 6) {
                 toast.error("Password baru minimal 6 karakter")
@@ -179,16 +184,21 @@ export function MyAccountSection({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(bodyPayload),
             })
-            const result = await res.json()
+            const result = await res.json().catch(() => ({}))
             if (res.ok) {
                 toast.success("Akun berhasil diperbarui!")
-                setMyAccount(prev => ({
+                setMyAccount((prev) => ({
                     ...prev,
                     currentPassword: "",
                     newPassword: "",
-                    confirmPassword: ""
+                    confirmPassword: "",
                 }))
-                await updateSession({ name: myAccount.name })
+                await updateSession({
+                    name: myAccount.name,
+                    ...(typeof result.user?.tokenVersion === "number"
+                        ? { tokenVersion: result.user.tokenVersion }
+                        : {}),
+                })
             } else {
                 toast.error(result.error || "Gagal memperbarui akun")
             }
@@ -199,222 +209,229 @@ export function MyAccountSection({
         }
     }
 
-    return (
-        <div className="turbo-card overflow-hidden">
-            <div
-                className="flex justify-between items-center p-5 cursor-pointer hover:bg-[var(--accents-1)] transition-colors"
-                onClick={onToggle}
-            >
-                <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center text-xl shadow-md">
-                        👤
-                    </div>
-                    <div>
-                        <h2 className="text-lg font-bold text-[var(--foreground)]">Profil & Akun Saya</h2>
-                        <p className="text-sm text-[var(--accents-5)]">Foto profil, nama lengkap, dan ganti kata sandi</p>
-                    </div>
-                </div>
-                <Chevron open={expanded} />
-            </div>
+    const roleDisplay =
+        myAccount.role === "admin"
+            ? "Administrator"
+            : myAccount.role === "guru_mapel"
+                ? `Guru Mapel (${myAccount.mapelDiampu || "Semua"})`
+                : myAccount.kelas
+                    ? `Wali Kelas ${myAccount.kelas}`
+                    : myAccount.role
+                        ? myAccount.role.replace("_", " ")
+                        : "Guru"
 
-            {expanded && (
-                <div className="p-6 pt-0 border-t border-[var(--border)]">
-                    <div className="pt-6 space-y-6">
-                        {/* Avatar & Foto Profil Uploader */}
-                        <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6 p-5 bg-[var(--accents-1)] rounded-xl border border-[var(--border)]">
-                            <div className="relative flex-shrink-0">
-                                {myAccount.fotoProfilUrl ? (
-                                    <img
-                                        src={myAccount.fotoProfilUrl}
-                                        alt={myAccount.name || "Foto Profil"}
-                                        className="w-24 h-24 rounded-full object-cover border-2 border-indigo-500 shadow-md"
-                                    />
-                                ) : (
-                                    <div className="w-24 h-24 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 text-white font-bold text-3xl flex items-center justify-center shadow-md border-2 border-white">
-                                        {myAccount.name ? myAccount.name.charAt(0).toUpperCase() : "U"}
-                                    </div>
-                                )}
-                                {uploadingFoto && (
-                                    <div className="absolute inset-0 bg-black/60 rounded-full flex items-center justify-center">
-                                        <div className="w-7 h-7 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                                    </div>
+    return (
+        <>
+            <SectionCard
+                title="Profil & Akun Saya"
+                description="Kelola foto profil, nama lengkap, username, dan keamanan kata sandi akun Anda."
+                icon={
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
+                    </svg>
+                }
+            >
+                <form onSubmit={handleSaveMyAccount} className="space-y-6">
+                    {/* Avatar & Foto Profil Uploader */}
+                    <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 p-5 bg-slate-50/80 rounded-xl border border-[var(--border-subtle)]">
+                        <div className="relative shrink-0">
+                            {myAccount.fotoProfilUrl ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                    src={myAccount.fotoProfilUrl}
+                                    alt={myAccount.name || "Foto Profil"}
+                                    className="w-24 h-24 rounded-full object-cover border-2 border-[var(--brand-primary)] shadow-xs"
+                                />
+                            ) : (
+                                <div className="w-24 h-24 rounded-full bg-[var(--brand-primary)] text-white font-display font-bold text-3xl flex items-center justify-center shadow-xs border-2 border-white">
+                                    {myAccount.name ? myAccount.name.charAt(0).toUpperCase() : "U"}
+                                </div>
+                            )}
+                            {uploadingFoto && (
+                                <div className="absolute inset-0 bg-slate-900/55 rounded-full flex items-center justify-center">
+                                    <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="flex-1 text-center sm:text-left">
+                            <h3 className="font-display text-base font-bold text-[var(--ink-primary)]">
+                                {myAccount.name || "Nama Belum Diatur"}
+                            </h3>
+                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-1.5">
+                                <StatusBadge tone="brand" dot>
+                                    {roleDisplay}
+                                </StatusBadge>
+                                {myAccount.nip && (
+                                    <StatusBadge tone="neutral">
+                                        <span className="font-mono">NIP: {myAccount.nip}</span>
+                                    </StatusBadge>
                                 )}
                             </div>
 
-                            <div className="flex-1 text-center sm:text-left">
-                                <h3 className="text-base font-bold text-[var(--foreground)]">{myAccount.name || "Nama Belum Diatur"}</h3>
-                                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-1.5">
-                                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-700 capitalize">
-                                        {myAccount.role === "admin" ? "Administrator" :
-                                            myAccount.role === "guru_mapel" ? `Guru Mapel (${myAccount.mapelDiampu || 'Semua'})` :
-                                                myAccount.kelas ? `Wali Kelas ${myAccount.kelas}` :
-                                                    myAccount.role ? myAccount.role.replace('_', ' ') : "Guru"}
-                                    </span>
-                                    {myAccount.nip && (
-                                        <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 font-mono">
-                                            NIP: {myAccount.nip}
-                                        </span>
-                                    )}
-                                </div>
+                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-4">
+                                <input
+                                    type="file"
+                                    ref={fileInputRef}
+                                    onChange={handleFotoSelect}
+                                    accept="image/jpeg,image/png,image/webp"
+                                    className="hidden"
+                                />
+                                <Button
+                                    variant="primary"
+                                    size="sm"
+                                    loading={uploadingFoto}
+                                    onClick={() => fileInputRef.current?.click()}
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z" />
+                                        </svg>
+                                    }
+                                >
+                                    Unggah Foto Profil
+                                </Button>
+                                {myAccount.fotoProfilUrl && (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={uploadingFoto}
+                                        onClick={() => setConfirmDeletePhoto(true)}
+                                        className="text-rose-700 border-rose-200 hover:bg-rose-50 hover:border-rose-300"
+                                    >
+                                        Hapus Foto
+                                    </Button>
+                                )}
+                            </div>
+                            <p className="text-[11px] text-[var(--ink-muted)] mt-2">
+                                Format berkas: JPG, PNG, atau WEBP. Maksimal ukuran 2 MB.
+                            </p>
+                        </div>
+                    </div>
 
-                                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-4">
+                    {/* Identitas Akun */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <Field
+                            label="Nama Lengkap"
+                            value={myAccount.name}
+                            onChange={(v) => setMyAccount((prev) => ({ ...prev, name: v }))}
+                        />
+                        <Field
+                            label="Username"
+                            value={myAccount.username}
+                            disabled={!isAdmin}
+                            mono
+                            onChange={(v) => setMyAccount((prev) => ({ ...prev, username: v }))}
+                            hint={!isAdmin ? "Username ditetapkan oleh Administrator" : undefined}
+                        />
+                    </div>
+
+                    {/* Keamanan & Ganti Password */}
+                    <div className="p-5 bg-slate-50/80 rounded-xl border border-[var(--border-subtle)] space-y-4">
+                        <div>
+                            <h3 className="text-sm font-bold text-[var(--ink-primary)] flex items-center gap-2">
+                                <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                                </svg>
+                                Keamanan Akun &amp; Ganti Password
+                            </h3>
+                            <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+                                Kosongkan bagian password jika Anda hanya ingin memperbarui nama atau foto profil.
+                            </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                    Password Lama
+                                </label>
+                                <div className="relative">
                                     <input
-                                        type="file"
-                                        ref={fileInputRef}
-                                        onChange={handleFotoSelect}
-                                        accept="image/jpeg,image/png,image/webp"
-                                        className="hidden"
+                                        type={showCurrentPw ? "text" : "password"}
+                                        value={myAccount.currentPassword}
+                                        onChange={(e) => setMyAccount((prev) => ({ ...prev, currentPassword: e.target.value }))}
+                                        className="input-field pr-10"
+                                        placeholder="••••••••"
                                     />
                                     <button
                                         type="button"
-                                        onClick={() => fileInputRef.current?.click()}
-                                        disabled={uploadingFoto}
-                                        className="h-9 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition-all shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                                        aria-label={showCurrentPw ? "Sembunyikan password lama" : "Lihat password lama"}
+                                        onClick={() => setShowCurrentPw((v) => !v)}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ink-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
                                     >
-                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                                            <circle cx="12" cy="13" r="4" />
-                                        </svg>
-                                        {uploadingFoto ? "Mengunggah..." : "Unggah Foto Profil"}
+                                        <EyeIcon visible={showCurrentPw} />
                                     </button>
-                                    {myAccount.fotoProfilUrl && (
-                                        <button
-                                            type="button"
-                                            onClick={handleHapusFoto}
-                                            disabled={uploadingFoto}
-                                            className="h-9 px-3 bg-red-50 border border-red-200 hover:bg-red-100 text-red-600 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 disabled:opacity-50"
-                                        >
-                                            Hapus Foto
-                                        </button>
-                                    )}
                                 </div>
-                                <p className="text-[11px] text-[var(--accents-5)] mt-2">
-                                    Format berkas: JPG, PNG, atau WEBP. Maksimal ukuran 2 MB.
-                                </p>
                             </div>
-                        </div>
 
-                        {/* Identitas Akun */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <Field
-                                label="Nama Lengkap"
-                                value={myAccount.name}
-                                onChange={(v) => setMyAccount(prev => ({ ...prev, name: v }))}
-                            />
                             <div>
-                                <label className="block text-sm font-medium text-[var(--foreground)] mb-2">Username</label>
-                                <input
-                                    type="text"
-                                    value={myAccount.username}
-                                    disabled={!isAdmin}
-                                    onChange={(e) => setMyAccount(prev => ({ ...prev, username: e.target.value }))}
-                                    className={`w-full px-4 py-2.5 border rounded-lg text-sm transition-all ${
-                                        !isAdmin
-                                            ? "bg-gray-100 text-gray-500 border-gray-200 cursor-not-allowed"
-                                            : "bg-white border-[var(--border)] focus:ring-1 focus:ring-black"
-                                    }`}
-                                />
-                                {!isAdmin && (
-                                    <p className="text-[11px] text-[var(--accents-5)] mt-1">Username ditetapkan oleh Administrator</p>
+                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                    Password Baru (min. 6 karakter)
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type={showNewPw ? "text" : "password"}
+                                        value={myAccount.newPassword}
+                                        onChange={(e) => setMyAccount((prev) => ({ ...prev, newPassword: e.target.value }))}
+                                        className="input-field pr-10"
+                                        placeholder="••••••••"
+                                    />
+                                    <button
+                                        type="button"
+                                        aria-label={showNewPw ? "Sembunyikan password baru" : "Lihat password baru"}
+                                        onClick={() => setShowNewPw((v) => !v)}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ink-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                                    >
+                                        <EyeIcon visible={showNewPw} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                    Konfirmasi Password
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type={showConfirmPw ? "text" : "password"}
+                                        value={myAccount.confirmPassword}
+                                        onChange={(e) => setMyAccount((prev) => ({ ...prev, confirmPassword: e.target.value }))}
+                                        className={`input-field pr-10 ${
+                                            myAccount.confirmPassword && myAccount.newPassword !== myAccount.confirmPassword
+                                                ? "border-rose-400 focus:border-rose-500"
+                                                : myAccount.confirmPassword && myAccount.newPassword === myAccount.confirmPassword
+                                                    ? "border-teal-400 focus:border-teal-600"
+                                                    : ""
+                                        }`}
+                                        placeholder="••••••••"
+                                    />
+                                    <button
+                                        type="button"
+                                        aria-label={showConfirmPw ? "Sembunyikan konfirmasi password" : "Lihat konfirmasi password"}
+                                        onClick={() => setShowConfirmPw((v) => !v)}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ink-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                                    >
+                                        <EyeIcon visible={showConfirmPw} />
+                                    </button>
+                                </div>
+                                {myAccount.confirmPassword && myAccount.newPassword !== myAccount.confirmPassword && (
+                                    <p className="text-xs text-rose-600 mt-1">Password baru tidak cocok</p>
+                                )}
+                                {myAccount.confirmPassword && myAccount.newPassword && myAccount.newPassword === myAccount.confirmPassword && (
+                                    <p className="text-xs text-teal-700 mt-1">Konfirmasi password cocok</p>
                                 )}
                             </div>
                         </div>
-
-                        {/* Keamanan & Ganti Password */}
-                        <div className="p-5 bg-[var(--accents-1)] rounded-xl border border-[var(--border)]">
-                            <h3 className="text-sm font-semibold text-[var(--foreground)] mb-1 flex items-center gap-2">
-                                🔒 Keamanan Akun & Ganti Password
-                            </h3>
-                            <p className="text-xs text-[var(--accents-5)] mb-4">
-                                Kosongkan bagian password jika Anda hanya ingin memperbarui nama/foto profil.
-                            </p>
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                <div>
-                                    <label className="block text-sm font-medium text-[var(--foreground)] mb-2">Password Lama</label>
-                                    <div className="relative">
-                                        <input
-                                            type={showCurrentPw ? "text" : "password"}
-                                            value={myAccount.currentPassword}
-                                            onChange={(e) => setMyAccount(prev => ({ ...prev, currentPassword: e.target.value }))}
-                                            className="w-full pl-4 pr-10 py-2.5 bg-white border border-[var(--border)] rounded-lg text-sm outline-none focus:ring-1 focus:ring-black"
-                                            placeholder="••••••••"
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowCurrentPw(!showCurrentPw)}
-                                            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 text-sm"
-                                        >
-                                            {showCurrentPw ? "🙈" : "👁️"}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <label className="block text-sm font-medium text-[var(--foreground)] mb-2">Password Baru (min. 6)</label>
-                                    <div className="relative">
-                                        <input
-                                            type={showNewPw ? "text" : "password"}
-                                            value={myAccount.newPassword}
-                                            onChange={(e) => setMyAccount(prev => ({ ...prev, newPassword: e.target.value }))}
-                                            className="w-full pl-4 pr-10 py-2.5 bg-white border border-[var(--border)] rounded-lg text-sm outline-none focus:ring-1 focus:ring-black"
-                                            placeholder="••••••••"
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowNewPw(!showNewPw)}
-                                            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 text-sm"
-                                        >
-                                            {showNewPw ? "🙈" : "👁️"}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <label className="block text-sm font-medium text-[var(--foreground)] mb-2">Konfirmasi Password</label>
-                                    <div className="relative">
-                                        <input
-                                            type={showConfirmPw ? "text" : "password"}
-                                            value={myAccount.confirmPassword}
-                                            onChange={(e) => setMyAccount(prev => ({ ...prev, confirmPassword: e.target.value }))}
-                                            className={`w-full pl-4 pr-10 py-2.5 bg-white border rounded-lg text-sm outline-none transition-all ${
-                                                myAccount.confirmPassword && myAccount.newPassword !== myAccount.confirmPassword
-                                                    ? 'border-red-400 focus:ring-red-400'
-                                                    : myAccount.confirmPassword && myAccount.newPassword === myAccount.confirmPassword
-                                                        ? 'border-emerald-400 focus:ring-emerald-400'
-                                                        : 'border-[var(--border)] focus:ring-1 focus:ring-black'
-                                            }`}
-                                            placeholder="••••••••"
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowConfirmPw(!showConfirmPw)}
-                                            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 text-sm"
-                                        >
-                                            {showConfirmPw ? "🙈" : "👁️"}
-                                        </button>
-                                    </div>
-                                    {myAccount.confirmPassword && myAccount.newPassword !== myAccount.confirmPassword && (
-                                        <p className="text-xs text-red-500 mt-1">Password baru tidak cocok</p>
-                                    )}
-                                    {myAccount.confirmPassword && myAccount.newPassword && myAccount.newPassword === myAccount.confirmPassword && (
-                                        <p className="text-xs text-emerald-600 mt-1">✓ Konfirmasi password cocok</p>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="flex justify-end">
-                            <button
-                                onClick={handleSaveMyAccount}
-                                disabled={saving}
-                                className="h-10 px-6 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-lg text-sm font-medium hover:from-indigo-700 hover:to-purple-700 disabled:opacity-50 shadow-md transition-all"
-                            >
-                                {saving ? "Menyimpan..." : "💾 Simpan Perubahan Akun"}
-                            </button>
-                        </div>
                     </div>
-                </div>
-            )}
+
+                    <div className="flex justify-end pt-2 border-t border-[var(--border-subtle)]">
+                        <Button type="submit" variant="primary" loading={saving}>
+                            Simpan Perubahan Akun
+                        </Button>
+                    </div>
+                </form>
+            </SectionCard>
+
             <ConfirmDialog
                 open={confirmDeletePhoto}
                 title="Hapus Foto Profil"
@@ -425,6 +442,6 @@ export function MyAccountSection({
                 onConfirm={executeHapusFoto}
                 onCancel={() => setConfirmDeletePhoto(false)}
             />
-        </div>
+        </>
     )
 }

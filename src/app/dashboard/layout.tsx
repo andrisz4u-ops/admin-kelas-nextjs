@@ -5,6 +5,8 @@ import { SchoolSettingsProvider, useSchoolSettings } from "@/components/SchoolSe
 import { useRouter, usePathname } from "next/navigation"
 import { useEffect, useState } from "react"
 import Link from "next/link"
+import { StatusBadge } from "@/components/ui"
+import { getDefaultAcademicYear } from "@/lib/academicYear"
 
 function SchoolLogoImg({ className }: { className: string }) {
     const { settings } = useSchoolSettings()
@@ -13,25 +15,82 @@ function SchoolLogoImg({ className }: { className: string }) {
         <img
             src={settings.logoSekolahUrl || "/logo-sekolah.png"}
             alt={`Logo ${settings.namaSekolah}`}
+            onError={(e) => {
+                e.currentTarget.src = "/logo-sekolah.png"
+            }}
             className={className}
         />
+    )
+}
+
+function SidebarBrandTitle({ roleLabel }: { roleLabel: string }) {
+    const { settings } = useSchoolSettings()
+    return (
+        <div className="min-w-0">
+            <h1 className="font-display font-bold text-sm text-[var(--ink-primary)] tracking-tight truncate">
+                {settings.namaSekolah || "Andris4Edu"}
+            </h1>
+            <p className="text-[11px] text-[var(--ink-muted)] truncate">{roleLabel}</p>
+        </div>
+    )
+}
+
+function DesktopContextBar({ pageTitle, roleLabel }: { pageTitle: string; roleLabel: string }) {
+    const { settings } = useSchoolSettings()
+    const tahunAjaran = settings.tahunAjaran || getDefaultAcademicYear()
+    const semesterLabel = settings.semesterAktif === 2 ? "Semester 2 (Genap)" : "Semester 1 (Ganjil)"
+
+    return (
+        <header className="hidden lg:flex no-print sticky top-0 z-30 h-14 bg-white/90 backdrop-blur-md border-b border-[var(--border-subtle)] px-6 xl:px-8 items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-xs font-medium text-[var(--ink-subtle)] truncate">
+                    {settings.namaSekolah}
+                </span>
+                <span className="text-slate-300" aria-hidden="true">/</span>
+                <span className="text-sm font-semibold text-[var(--ink-primary)] truncate">
+                    {pageTitle}
+                </span>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-secondary)] font-mono tabular-nums">
+                    TA {tahunAjaran}
+                </span>
+                <StatusBadge tone="brand" size="sm">
+                    {semesterLabel}
+                </StatusBadge>
+                <span className="sr-only">{roleLabel}</span>
+            </div>
+        </header>
+    )
+}
+
+function MobileTopbarBrand({ pageTitle }: { pageTitle: string }) {
+    const { settings } = useSchoolSettings()
+    return (
+        <div className="min-w-0">
+            <p className="font-display font-bold text-sm text-[var(--ink-primary)] truncate leading-tight">
+                {pageTitle}
+            </p>
+            <p className="text-[11px] text-[var(--ink-muted)] truncate leading-tight">
+                {settings.namaSekolah || "Andris4Edu"}
+            </p>
+        </div>
     )
 }
 
 function KepsekSchoolBadge() {
     const { settings } = useSchoolSettings()
     return (
-        <div className="px-3 py-1 bg-emerald-50 rounded text-xs font-medium text-emerald-700 border border-emerald-200 inline-block">
-            🏫 {settings.namaSekolah}
-        </div>
+        <StatusBadge tone="success" dot size="sm" className="max-w-full truncate">
+            {settings.namaSekolah}
+        </StatusBadge>
     )
 }
 
 // Menu items with role permissions
 // guruOnly: only for guru (wali kelas)
-// adminOnly: only for admin  
+// adminOnly: only for admin
 // kepsekOnly: only for kepsek
-// managementOnly: admin or kepsek
 interface MenuItem {
     href?: string
     icon?: string
@@ -39,6 +98,7 @@ interface MenuItem {
     guruOnly?: boolean
     adminOnly?: boolean
     kepsekOnly?: boolean
+    managementOnly?: boolean
     allRoles?: boolean
     isHeader?: boolean
 }
@@ -54,7 +114,7 @@ const menuItems: MenuItem[] = [
     { href: "/dashboard/absensi", icon: "clipboard-check", label: "Daftar Hadir", guruOnly: true },
     { href: "/dashboard/nilai", icon: "chart-line", label: "Daftar Nilai", guruOnly: true },
     { href: "/dashboard/jurnal", icon: "book", label: "Jurnal & Agenda", guruOnly: true },
-    { href: "/dashboard/jadwal", icon: "calendar-days", label: "Jadwal Pelajaran", guruOnly: false, allRoles: true }, // Accessible for Admin (to edit) & Guru (to view/edit)
+    { href: "/dashboard/jadwal", icon: "calendar-days", label: "Jadwal Pelajaran", guruOnly: false, allRoles: true },
     { href: "/dashboard/kalender", icon: "calendar", label: "Kalender Akademik" },
 
     // Laporan
@@ -70,42 +130,42 @@ const menuItems: MenuItem[] = [
 
     // Administrasi
     { label: "Administrasi", isHeader: true },
-    { href: "/dashboard/absensi-guru", icon: "user-check", label: "Daftar Hadir Guru", adminOnly: true },
+    { href: "/dashboard/absensi-guru", icon: "user-check", label: "Daftar Hadir Guru", managementOnly: true },
     { href: "/dashboard/manajemen-akun", icon: "users-cog", label: "Manajemen Akun", adminOnly: true },
     { href: "/dashboard/activity-log", icon: "activity", label: "Log Aktivitas", adminOnly: true },
     { href: "/dashboard/kepala-sekolah", icon: "school", label: "Monitoring Sekolah", kepsekOnly: true },
     { href: "/dashboard/pengaturan", icon: "cog", label: "Pengaturan", allRoles: true },
 ]
 
-function Icon({ name, className, strokeWidth = 2 }: { name: string; className?: string; strokeWidth?: number }) {
+function Icon({ name, className, strokeWidth = 1.8 }: { name: string; className?: string; strokeWidth?: number }) {
     const icons: Record<string, React.ReactNode> = {
         home: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />,
         users: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />,
         "clipboard-check": <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />,
         "chart-line": <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />,
         book: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />,
-        "calendar-days": <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />, // Reusing calendar icon style for now, or differentiate if needed
+        "calendar-days": <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />,
         "calendar-check": <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 14l2 2 4-4" /></>,
         "document-report": <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />,
         calendar: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />,
-        analytics: <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></>,
-        school: <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 14l9-5-9-5-9 5 9 5z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 14l9-5-9-5-9 5 9 5zm0 0l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14zm-4 6v-7.5l4-2.222" /></>,
+        analytics: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />,
+        school: <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 14l9-5-9-5-9 5 9 5z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 20v-7.5l4-2.222" /></>,
         cog: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />,
         logout: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />,
         menu: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M4 6h16M4 12h16M4 18h16" />,
+        close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M6 18L18 6M6 6l12 12" />,
         "user-check": <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M16 11l2 2 4-4" /></>,
-        library: <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z" /></>,
+        library: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z" />,
         cube: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />,
         activity: <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 5a2 2 0 002 2h2a2 2 0 002-2" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M9 5a2 2 0 012-2h2a2 2 0 012 2" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 12v6m-3-3h6" /></>,
         "users-cog": <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={strokeWidth} d="M19.5 12a1.5 1.5 0 100-3 1.5 1.5 0 000 3zm0 0v.5m0 2v-.5m1.5-1.5h-.5m-2 0h-.5" /></>,
     }
     return (
-        <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             {icons[name]}
         </svg>
     )
 }
-
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
     const { data: session, status } = useSession()
@@ -122,12 +182,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         if (session?.user) {
             const role = session.user.role
             // 1. Admin-only routes
-            if (["/dashboard/manajemen-akun", "/dashboard/absensi-guru", "/dashboard/activity-log"].some(r => pathname.startsWith(r)) && role !== "admin") {
+            if (["/dashboard/manajemen-akun", "/dashboard/activity-log"].some(r => pathname.startsWith(r)) && role !== "admin") {
                 router.push("/dashboard")
                 return
             }
-            // 2. Monitoring sekolah (Kepsek / Pengawas / Admin)
-            if (pathname.startsWith("/dashboard/kepala-sekolah") && role !== "kepsek" && role !== "pengawas" && role !== "admin") {
+            // 2. Supervisi & Monitoring routes (Admin / Kepsek / Pengawas)
+            if (
+                ["/dashboard/kepala-sekolah", "/dashboard/absensi-guru"].some(r => pathname.startsWith(r)) &&
+                role !== "kepsek" &&
+                role !== "pengawas" &&
+                role !== "admin"
+            ) {
                 router.push("/dashboard")
                 return
             }
@@ -142,15 +207,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         }
     }, [status, session, pathname, router])
 
+    // Close mobile sidebar on Escape key
+    useEffect(() => {
+        if (!sidebarOpen) return
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") setSidebarOpen(false)
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [sidebarOpen])
+
+    // Close mobile sidebar on navigation
+    useEffect(() => {
+        setSidebarOpen(false)
+    }, [pathname])
+
     if (status === "loading") {
         return (
-            <div className="min-h-screen flex items-center justify-center">
-                <div className="animate-spin w-8 h-8 border-4 border-[#667eea] border-t-transparent rounded-full"></div>
+            <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--surface-canvas)]">
+                <div className="w-8 h-8 border-[3px] border-[var(--brand-primary)] border-t-transparent rounded-full animate-spin" />
+                <p className="text-xs font-medium text-[var(--ink-muted)]">Memuat ruang kerja...</p>
             </div>
         )
     }
 
-    if (!session) return null
+    if (!session?.user) return null
 
     const userRole = session.user.role
     const isAdmin = userRole === "admin"
@@ -159,40 +240,62 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const isGuru = userRole === "guru"
     const isGuruMapel = userRole === "guru_mapel"
 
+    const roleLabel = isKepsek
+        ? "Kepala Sekolah"
+        : isPengawas
+            ? "Pengawas Sekolah"
+            : isAdmin
+                ? "Administrator"
+                : isGuruMapel
+                    ? "Guru Mata Pelajaran"
+                    : "Wali Kelas"
+
+    const resolveMenuLabel = (item: MenuItem) => {
+        if (item.href === "/dashboard/pengaturan" && !isAdmin) return "Pengaturan Akun"
+        if (item.href === "/dashboard/kepala-sekolah" && isPengawas) return "Monitoring Supervisi"
+        return item.label
+    }
+
+    const activeMenuItem = menuItems.find(
+        (item) =>
+            item.href &&
+            (pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(`${item.href}/`)))
+    )
+    const currentPageTitle = activeMenuItem ? resolveMenuLabel(activeMenuItem) : "Dashboard"
+
     const mobileNavItems = [
         {
             label: "Dashboard",
             href: (isKepsek || isPengawas) ? "/dashboard/kepala-sekolah" : "/dashboard",
             icon: "home",
             isActive: (isKepsek || isPengawas) ? pathname === "/dashboard/kepala-sekolah" : pathname === "/dashboard",
-            isUserAvatar: false
+            isUserAvatar: false,
         },
         {
             label: (isKepsek || isPengawas) ? "Rekap Hadir" : "Daftar Hadir",
             href: isAdmin ? "/dashboard/absensi-guru" : (isKepsek || isPengawas ? "/dashboard/rekap-absensi" : "/dashboard/absensi"),
             icon: "clipboard-check",
             isActive: pathname === "/dashboard/absensi" || pathname === "/dashboard/absensi-guru" || pathname.startsWith("/dashboard/rekap-absensi"),
-            isUserAvatar: false
+            isUserAvatar: false,
         },
         {
             label: (isKepsek || isPengawas) ? "Kalender" : "Daftar Nilai",
             href: (isKepsek || isPengawas) ? "/dashboard/kalender" : "/dashboard/nilai",
             icon: (isKepsek || isPengawas) ? "calendar" : "chart-line",
             isActive: pathname === "/dashboard/nilai" || pathname.startsWith("/dashboard/rekap-nilai") || pathname.startsWith("/dashboard/analitik-nilai") || ((isKepsek || isPengawas) && pathname === "/dashboard/kalender"),
-            isUserAvatar: false
+            isUserAvatar: false,
         },
         {
             label: "Akun",
             href: "/dashboard/pengaturan",
             icon: "cog",
             isActive: pathname === "/dashboard/pengaturan",
-            isUserAvatar: true
-        }
+            isUserAvatar: true,
+        },
     ]
 
     // Function to check if menu item should be shown
     const shouldShowMenuItem = (item: MenuItem, index?: number): boolean => {
-        // Handle category headers: only show if at least one subsequent item before next header is visible
         if (item.isHeader) {
             if (index === undefined) return false
             const nextItems: MenuItem[] = []
@@ -200,11 +303,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 if (menuItems[i].isHeader) break
                 nextItems.push(menuItems[i])
             }
-            return nextItems.some(child => shouldShowMenuItem(child))
+            return nextItems.some((child) => shouldShowMenuItem(child))
         }
 
-        // Ensure item.href is present for path checks below
-        if (!item.href) return false;
+        if (!item.href) return false
 
         // Check guru_mapel BEFORE allRoles so forbidden items (Perpustakaan, Data Aset) are never shown
         if (isGuruMapel) {
@@ -217,19 +319,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 "/dashboard/jurnal",
                 "/dashboard/jadwal",
                 "/dashboard/kalender",
-                "/dashboard/pengaturan"
+                "/dashboard/pengaturan",
             ].includes(item.href)
         }
 
-        // Items with allRoles are visible to admin, guru, kepsek, pengawas
         if (item.allRoles) return true
 
-        // Admin can see all menus (including Monitoring Sekolah which route guard already allows)
         if (isAdmin) {
             return true
         }
 
-        // Kepsek and Pengawas can see Academic, Reports, Monitoring, and Facilities
         if (isKepsek || isPengawas) {
             return [
                 "/dashboard/kepala-sekolah",
@@ -245,203 +344,286 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 "/dashboard/perpustakaan",
                 "/dashboard/aset",
                 "/dashboard/absensi-guru",
-                "/dashboard/pengaturan"
+                "/dashboard/pengaturan",
             ].includes(item.href)
         }
-        // Guru (wali kelas) can see guruOnly and general items, not adminOnly or kepsekOnly
+
         if (isGuru) {
             if (item.adminOnly) return false
             if (item.kepsekOnly) return false
+            if (item.managementOnly) return false
             return true
         }
         return false
     }
 
+    const userInitials = (session.user.name || "U")
+        .split(" ")
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part.charAt(0).toUpperCase())
+        .join("")
 
     return (
         <SchoolSettingsProvider>
-        <div className="min-h-screen flex bg-[#f3f4f6]">
-            {/* Sidebar - Turbopack Style */}
-            <aside className={`fixed inset-y-0 left-0 w-64 bg-white z-[60] border-r border-[#e5e7eb] transition-transform duration-300 ease-in-out lg:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
-                <div className="flex flex-col h-full overflow-hidden">
-                    {/* Header */}
-                    <div className="p-5 border-b border-[#e5e7eb] flex-shrink-0">
-                        <div className="flex items-center gap-3">
-                            <SchoolLogoImg className="w-8 h-8 object-contain" />
-                            <div>
-                                <h1 className="font-bold text-sm text-gray-900 tracking-tight">Andris4Edu</h1>
-                                <p className="text-[11px] text-gray-500">
-                                    {isKepsek ? "Kepala Sekolah" : isPengawas ? "Pengawas" : isAdmin ? "Admin" : isGuruMapel ? "Guru Mata Pelajaran" : "Wali Kelas"}
-                                </p>
+            <div className="min-h-screen flex bg-[var(--surface-canvas)]">
+                {/* Sidebar */}
+                <aside
+                    id="dashboard-sidebar"
+                    aria-label="Navigasi Utama"
+                    className={`no-print fixed inset-y-0 left-0 w-[264px] bg-white z-[60] border-r border-[var(--border-subtle)] transition-transform duration-200 ease-out lg:translate-x-0 shadow-xl lg:shadow-none ${
+                        sidebarOpen ? "translate-x-0" : "-translate-x-full"
+                    }`}
+                >
+                    <div className="flex flex-col h-full overflow-hidden">
+                        {/* Institutional Top Accent Bar */}
+                        <div className="h-[3px] bg-[var(--brand-primary)] shrink-0" aria-hidden="true" />
+
+                        {/* Sidebar Header */}
+                        <div className="px-4 pt-4 pb-3.5 border-b border-[var(--border-subtle)] shrink-0">
+                            <div className="flex items-center justify-between gap-2">
+                                <Link
+                                    href={(isKepsek || isPengawas) ? "/dashboard/kepala-sekolah" : "/dashboard"}
+                                    className="flex items-center gap-3 min-w-0 group"
+                                >
+                                    <div className="w-9 h-9 rounded-xl bg-slate-50 border border-[var(--border-subtle)] p-1.5 flex items-center justify-center shrink-0 group-hover:border-[var(--border-strong)] transition-colors">
+                                        <SchoolLogoImg className="w-full h-full object-contain" />
+                                    </div>
+                                    <SidebarBrandTitle roleLabel={roleLabel} />
+                                </Link>
+                                <button
+                                    type="button"
+                                    onClick={() => setSidebarOpen(false)}
+                                    aria-label="Tutup menu navigasi"
+                                    className="lg:hidden p-1.5 text-slate-400 hover:text-[var(--ink-primary)] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                                >
+                                    <Icon name="close" className="w-5 h-5" />
+                                </button>
+                            </div>
+
+                            {/* Role Context Pill */}
+                            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                                {isGuru && (
+                                    <StatusBadge tone="brand" dot size="sm">
+                                        {session.user.kelas ? `Kelas ${currentKelas}` : "Staf Sekolah"}
+                                    </StatusBadge>
+                                )}
+                                {isGuruMapel && (
+                                    <StatusBadge tone="info" dot size="sm" className="max-w-full truncate">
+                                        {session.user.mapelDiampu || "Guru Mapel"}
+                                    </StatusBadge>
+                                )}
+                                {isAdmin && (
+                                    <StatusBadge tone="brand" dot size="sm">
+                                        Operator / Admin
+                                    </StatusBadge>
+                                )}
+                                {isKepsek && <KepsekSchoolBadge />}
+                                {isPengawas && (
+                                    <StatusBadge tone="purple" dot size="sm">
+                                        Pengawas Sekolah
+                                    </StatusBadge>
+                                )}
                             </div>
                         </div>
 
-                        {/* Class Selector - Role Badges */}
-                        <div className="mt-4">
-                            {isGuru && (
-                                <div className="px-3 py-1 bg-gray-100 rounded text-xs font-medium text-gray-600 border border-gray-200 inline-block">
-                                    {session.user.kelas ? `Kelas ${currentKelas}` : "Staf Sekolah"}
+                        {/* Navigation Links */}
+                        <nav className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 pb-16 space-y-0.5">
+                            {menuItems.map((item, index) => {
+                                if (!shouldShowMenuItem(item, index)) return null
+
+                                if (item.isHeader) {
+                                    return (
+                                        <p
+                                            key={`header-${index}`}
+                                            className="px-3 text-[10px] font-bold text-[var(--ink-subtle)] uppercase mb-1.5 mt-5 first:mt-1 tracking-[0.09em]"
+                                        >
+                                            {item.label}
+                                        </p>
+                                    )
+                                }
+
+                                if (!item.href) return null
+
+                                const isActive =
+                                    pathname === item.href ||
+                                    (item.href !== "/dashboard" && pathname.startsWith(`${item.href}/`))
+
+                                return (
+                                    <Link
+                                        key={item.href}
+                                        href={item.href}
+                                        aria-current={isActive ? "page" : undefined}
+                                        onClick={() => setSidebarOpen(false)}
+                                        className={`relative flex items-center gap-3 px-3 py-2 rounded-[10px] transition-colors text-[13.5px] ${
+                                            isActive
+                                                ? "bg-[var(--brand-soft)] text-[var(--brand-primary)] font-semibold"
+                                                : "text-[var(--ink-secondary)] hover:bg-slate-100/80 hover:text-[var(--ink-primary)] font-medium"
+                                        }`}
+                                    >
+                                        {isActive && (
+                                            <span
+                                                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--brand-primary)]"
+                                                aria-hidden="true"
+                                            />
+                                        )}
+                                        <Icon
+                                            name={item.icon || "menu"}
+                                            className={`w-[18px] h-[18px] shrink-0 ${
+                                                isActive ? "text-[var(--brand-primary)]" : "text-slate-400"
+                                            }`}
+                                            strokeWidth={isActive ? 2.1 : 1.75}
+                                        />
+                                        <span className="truncate">{resolveMenuLabel(item)}</span>
+                                    </Link>
+                                )
+                            })}
+                        </nav>
+
+                        {/* User Profile Footer */}
+                        <div className="p-3.5 bg-slate-50/90 border-t border-[var(--border-subtle)] shrink-0">
+                            <div className="flex items-center gap-2.5 mb-2.5">
+                                {session.user.fotoProfilUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                        src={session.user.fotoProfilUrl}
+                                        alt={session.user.name || "Pengguna"}
+                                        className="w-9 h-9 rounded-full object-cover border border-[var(--border-strong)] shrink-0"
+                                    />
+                                ) : (
+                                    <div className="w-9 h-9 rounded-full bg-[var(--brand-soft)] border border-[#c9ddea] flex items-center justify-center text-xs font-bold text-[var(--brand-primary)] shrink-0">
+                                        {userInitials}
+                                    </div>
+                                )}
+                                <div className="flex-1 min-w-0">
+                                    <p className="text-sm font-semibold text-[var(--ink-primary)] truncate leading-tight">
+                                        {session.user.name}
+                                    </p>
+                                    <p className="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
+                                        {roleLabel}
+                                    </p>
                                 </div>
-                            )}
-                            {isKepsek && <KepsekSchoolBadge />}
-                            {isPengawas && (
-                                <div className="px-3 py-1 bg-purple-50 rounded text-xs font-medium text-purple-700 border border-purple-200 inline-block">
-                                    👁️ Pengawas Sekolah
-                                </div>
-                            )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => signOut({ callbackUrl: "/login" })}
+                                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[var(--ink-secondary)] bg-white border border-[var(--border-subtle)] hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200 rounded-[10px] transition-colors cursor-pointer"
+                            >
+                                <Icon name="logout" className="w-3.5 h-3.5" />
+                                Keluar
+                            </button>
                         </div>
                     </div>
+                </aside>
 
-                    {/* Navigation - Ini bagian yang akan di scroll */}
-                    <nav className="flex-1 overflow-y-auto overflow-x-hidden p-3 pb-20 scrollbar-thin scrollbar-thumb-gray-200">
-                        {menuItems.map((item, index) => {
-                            if (!shouldShowMenuItem(item, index)) return null;
+                {/* Mobile Overlay */}
+                {sidebarOpen && (
+                    <div
+                        className="no-print fixed inset-0 bg-slate-900/45 backdrop-blur-[2px] z-[50] lg:hidden transition-opacity"
+                        onClick={() => setSidebarOpen(false)}
+                        aria-hidden="true"
+                    />
+                )}
 
-                            // Render Header Category
-                            if (item.isHeader) {
-                                return (
-                                    <p key={`header-${index}`} className="px-3 text-[10px] font-bold text-gray-400 uppercase mb-2 mt-5 first:mt-1 tracking-wider">
-                                        {item.label}
-                                    </p>
-                                )
-                            }
+                {/* Mobile Header */}
+                <header
+                    className={`no-print fixed top-0 left-0 right-0 h-14 bg-white/95 backdrop-blur-md border-b border-[var(--border-subtle)] z-[40] flex items-center justify-between gap-3 px-4 lg:hidden transition-opacity ${
+                        sidebarOpen ? "opacity-40 pointer-events-none" : ""
+                    }`}
+                >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-slate-50 border border-[var(--border-subtle)] p-1 flex items-center justify-center shrink-0">
+                            <SchoolLogoImg className="w-full h-full object-contain" />
+                        </div>
+                        <MobileTopbarBrand pageTitle={currentPageTitle} />
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setSidebarOpen(true)}
+                        aria-expanded={sidebarOpen}
+                        aria-controls="dashboard-sidebar"
+                        aria-label="Buka menu navigasi"
+                        className="p-2 -mr-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
+                    >
+                        <Icon name="menu" className="w-5 h-5" />
+                    </button>
+                </header>
 
-                            if (!item.href) return null;
+                {/* Main Workspace Area */}
+                <div className="flex-1 flex flex-col min-w-0 lg:ml-[264px] min-h-screen">
+                    <DesktopContextBar pageTitle={currentPageTitle} roleLabel={roleLabel} />
 
-                            const isActive = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(`${item.href}/`))
+                    <main className="flex-1 pt-14 lg:pt-0 pb-20 lg:pb-6">
+                        <div className="p-4 sm:p-6 xl:p-8 w-full max-w-[1380px] mx-auto">
+                            {children}
+                        </div>
+                    </main>
+                </div>
+
+                {/* Mobile Bottom Navigation Bar */}
+                <nav
+                    aria-label="Navigasi Bawah Mobile"
+                    className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-lg border-t border-[var(--border-subtle)] shadow-[0_-4px_20px_rgba(15,23,42,0.06)] px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
+                >
+                    <div className="grid grid-cols-4 items-center max-w-lg mx-auto">
+                        {mobileNavItems.map((item, idx) => {
+                            const active = item.isActive
                             return (
                                 <Link
-                                    key={item.href}
+                                    key={idx}
                                     href={item.href}
-                                    onClick={() => setSidebarOpen(false)} // Otomatis tutup di mobile
-                                    className={`flex items-center gap-3 px-3 py-2.5 mb-1 rounded-lg transition-colors text-sm font-medium ${isActive
-                                        ? "bg-slate-100 text-slate-900"
-                                        : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-                                        }`}
+                                    aria-current={active ? "page" : undefined}
+                                    className={`flex flex-col items-center justify-center py-1 px-1 rounded-xl transition-colors ${
+                                        active
+                                            ? "text-[var(--brand-primary)]"
+                                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                                    }`}
                                 >
-                                    <Icon name={item.icon || "menu"} className={`w-[18px] h-[18px] ${isActive ? 'text-slate-700' : 'text-slate-400'}`} strokeWidth={2} />
-                                    <span>
-                                        {item.href === "/dashboard/pengaturan" && !isAdmin
-                                            ? "Pengaturan Akun"
-                                            : item.href === "/dashboard/kepala-sekolah" && isPengawas
-                                                ? "Monitoring Supervisi"
-                                                : item.label}
+                                    <div
+                                        className={`relative p-1.5 rounded-xl transition-colors ${
+                                            active ? "bg-[var(--brand-soft)]" : ""
+                                        }`}
+                                    >
+                                        {item.isUserAvatar && session.user.fotoProfilUrl ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img
+                                                src={session.user.fotoProfilUrl}
+                                                alt="Profil"
+                                                className={`w-5 h-5 rounded-full object-cover border ${
+                                                    active
+                                                        ? "border-[var(--brand-primary)] ring-2 ring-[var(--brand-soft)]"
+                                                        : "border-slate-300"
+                                                }`}
+                                            />
+                                        ) : (
+                                            <Icon
+                                                name={item.icon}
+                                                className={`w-5 h-5 ${
+                                                    active ? "text-[var(--brand-primary)]" : "text-slate-500"
+                                                }`}
+                                                strokeWidth={active ? 2.2 : 1.75}
+                                            />
+                                        )}
+                                        {active && (
+                                            <span
+                                                className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-[var(--brand-accent)] rounded-full ring-2 ring-white"
+                                                aria-hidden="true"
+                                            />
+                                        )}
+                                    </div>
+                                    <span
+                                        className={`text-[10px] tracking-tight mt-0.5 truncate max-w-[78px] ${
+                                            active ? "font-bold text-[var(--brand-primary)]" : "font-medium text-[var(--ink-muted)]"
+                                        }`}
+                                    >
+                                        {item.label}
                                     </span>
                                 </Link>
                             )
                         })}
-                    </nav>
-
-                    {/* User Profile - Posisinya Tetap Di Bawah (Fixed Bottom within Sidebar) */}
-                    <div className="p-4 bg-white/50 backdrop-blur-md border-t border-[#e5e7eb] flex-shrink-0">
-                        <div className="flex items-center gap-3 mb-3">
-                            {session.user.fotoProfilUrl ? (
-                                <img
-                                    src={session.user.fotoProfilUrl}
-                                    alt={session.user.name || "User"}
-                                    className="w-9 h-9 rounded-full object-cover border border-[#e5e7eb]"
-                                />
-                            ) : (
-                                <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-xs font-bold text-slate-600">
-                                    {session.user.name?.charAt(0)}
-                                </div>
-                            )}
-                            <div className="flex-1 min-w-0">
-                                <p className="text-sm font-semibold text-gray-900 truncate">{session.user.name}</p>
-                                <p className="text-[11px] text-gray-500 capitalize">{session.user.role.replace('_', ' ')}</p>
-                            </div>
-                        </div>
-                        <button
-                            onClick={() => signOut({ callbackUrl: "/login" })}
-                            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-gray-600 bg-gray-50 border border-gray-200 hover:text-red-600 hover:bg-red-50 hover:border-red-100 rounded-lg transition-all"
-                        >
-                            <Icon name="logout" className="w-[14px] h-[14px]" />
-                            Log Out
-                        </button>
                     </div>
-                </div>
-            </aside>
-
-            {/* Mobile overlay */}
-            {sidebarOpen && (
-                <div
-                    className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[50] lg:hidden transition-opacity"
-                    onClick={() => setSidebarOpen(false)}
-                />
-            )}
-
-            {/* Topbar/Header untuk Mobile - Ganti tombol melayang dengan Header atas murni di mobile */}
-            <div className={`fixed top-0 left-0 right-0 h-16 bg-white border-b border-gray-200 z-[40] flex items-center justify-between px-4 lg:hidden transition-all ${sidebarOpen ? 'blur-sm pointer-events-none' : ''}`}>
-                <div className="flex items-center gap-2">
-                    <SchoolLogoImg className="w-7 h-7 object-contain" />
-                    <span className="font-bold text-gray-800">Andris4Edu</span>
-                </div>
-                <button
-                    onClick={() => setSidebarOpen(true)}
-                    className="p-2 -mr-2 text-gray-600 hover:bg-gray-100 rounded-lg"
-                    aria-label="Buka Menu"
-                >
-                    <Icon name="menu" className="w-6 h-6" />
-                </button>
+                </nav>
             </div>
-
-            {/* Main content */}
-            <main className={`flex-1 flex flex-col min-w-0 transition-all duration-300 lg:ml-64 bg-[#f3f4f6] min-h-screen pt-16 lg:pt-0 pb-20 lg:pb-0`}>
-                <div className="flex-1 p-4 md:p-6 lg:p-8 w-full max-w-[1400px] mx-auto overflow-x-hidden">
-                    {children}
-                </div>
-            </main>
-
-            {/* Mobile Bottom Navigation Bar (Android / HP) */}
-            <nav
-                aria-label="Navigasi Bawah Mobile"
-                className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-4px_25px_rgba(0,0,0,0.06)] px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
-            >
-                <div className="grid grid-cols-4 items-center max-w-lg mx-auto">
-                    {mobileNavItems.map((item, idx) => {
-                        const active = item.isActive
-                        return (
-                            <Link
-                                key={idx}
-                                href={item.href}
-                                className={`flex flex-col items-center justify-center py-1 px-1 rounded-xl transition-all duration-200 ${
-                                    active
-                                        ? "text-indigo-600 font-bold"
-                                        : "text-slate-500 hover:text-slate-900 active:scale-95"
-                                }`}
-                            >
-                                <div className={`relative p-1.5 rounded-xl transition-all ${active ? "bg-indigo-50" : ""}`}>
-                                    {item.isUserAvatar && session.user.fotoProfilUrl ? (
-                                        <img
-                                            src={session.user.fotoProfilUrl}
-                                            alt="Profil"
-                                            className={`w-5 h-5 rounded-full object-cover border ${active ? "border-indigo-600 ring-2 ring-indigo-200" : "border-slate-300"}`}
-                                        />
-                                    ) : (
-                                        <Icon
-                                            name={item.icon}
-                                            className={`w-5 h-5 ${active ? "text-indigo-600" : "text-slate-500"}`}
-                                            strokeWidth={active ? 2.2 : 1.8}
-                                        />
-                                    )}
-                                    {active && (
-                                        <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-indigo-600 rounded-full ring-2 ring-white" />
-                                    )}
-                                </div>
-                                <span className={`text-[10px] tracking-tight mt-0.5 truncate max-w-[76px] ${active ? "font-bold text-indigo-600" : "font-medium text-slate-500"}`}>
-                                    {item.label}
-                                </span>
-                            </Link>
-                        )
-                    })}
-                </div>
-            </nav>
-        </div>
         </SchoolSettingsProvider>
     )
 }
-
-
-
-
-

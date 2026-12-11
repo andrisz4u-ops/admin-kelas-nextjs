@@ -3,13 +3,24 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { rateLimit, getClientIp } from "@/lib/rateLimit"
+import { hasActiveSession } from "@/lib/security"
+import { getWIBDateParts, parseToUTCMidnight } from "@/lib/dateUtils"
+
+function safeDateUTC(val: unknown): Date | null {
+    if (!val) return null
+    const d = parseToUTCMidnight(String(val))
+    return Number.isNaN(d.getTime()) ? null : d
+}
 
 // GET database statistics and info
 export async function GET() {
     try {
         const session = await getServerSession(authOptions)
-        if (!session || session.user.role !== "admin") {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+        if (session.user.role !== "admin") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 })
         }
 
         // Get counts for all tables
@@ -69,7 +80,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
         if (session.user.role !== "admin") {
@@ -423,39 +434,56 @@ export async function POST(request: NextRequest) {
                         }
 
                         if (kalConfigRows.length > 0) {
-                            const res = await tx.kalenderConfig.createMany({
-                                data: kalConfigRows
-                                    .filter((c) => c.tahunAjaran && c.semester1Mulai && c.semester1Selesai && c.semester2Mulai && c.semester2Selesai)
-                                    .map((c) => ({
+                            const validConfigs = kalConfigRows
+                                .map((c) => {
+                                    const s1m = safeDateUTC(c.semester1Mulai)
+                                    const s1s = safeDateUTC(c.semester1Selesai)
+                                    const s2m = safeDateUTC(c.semester2Mulai)
+                                    const s2s = safeDateUTC(c.semester2Selesai)
+                                    if (!c.tahunAjaran || !s1m || !s1s || !s2m || !s2s) return null
+                                    return {
                                         tahunAjaran: String(c.tahunAjaran),
-                                        semester1Mulai: new Date(String(c.semester1Mulai)),
-                                        semester1Selesai: new Date(String(c.semester1Selesai)),
-                                        semester2Mulai: new Date(String(c.semester2Mulai)),
-                                        semester2Selesai: new Date(String(c.semester2Selesai)),
-                                    })),
-                                skipDuplicates: true,
-                            })
-                            applied += res.count
+                                        semester1Mulai: s1m,
+                                        semester1Selesai: s1s,
+                                        semester2Mulai: s2m,
+                                        semester2Selesai: s2s,
+                                    }
+                                })
+                                .filter((x): x is NonNullable<typeof x> => x !== null)
+                            if (validConfigs.length > 0) {
+                                const res = await tx.kalenderConfig.createMany({
+                                    data: validConfigs,
+                                    skipDuplicates: true,
+                                })
+                                applied += res.count
+                            }
                         }
 
                         if (kalEventRows.length > 0) {
-                            const res = await tx.kalenderEvent.createMany({
-                                data: kalEventRows
-                                    .filter((e) => e.id && e.tahunAjaran && e.tanggalMulai && e.judul)
-                                    .map((e) => ({
+                            const validEvents = kalEventRows
+                                .map((e) => {
+                                    const tm = safeDateUTC(e.tanggalMulai)
+                                    if (!e.id || !e.tahunAjaran || !tm || !e.judul) return null
+                                    return {
                                         id: String(e.id),
                                         tahunAjaran: String(e.tahunAjaran),
                                         semester: e.semester ? Number(e.semester) : null,
-                                        tanggalMulai: new Date(String(e.tanggalMulai)),
-                                        tanggalSelesai: e.tanggalSelesai ? new Date(String(e.tanggalSelesai)) : null,
+                                        tanggalMulai: tm,
+                                        tanggalSelesai: e.tanggalSelesai ? safeDateUTC(e.tanggalSelesai) : null,
                                         judul: String(e.judul),
                                         deskripsi: e.deskripsi ? String(e.deskripsi) : null,
                                         tipe: e.tipe ? String(e.tipe) : "event",
                                         isLibur: Boolean(e.isLibur),
-                                    })),
-                                skipDuplicates: true,
-                            })
-                            applied += res.count
+                                    }
+                                })
+                                .filter((x): x is NonNullable<typeof x> => x !== null)
+                            if (validEvents.length > 0) {
+                                const res = await tx.kalenderEvent.createMany({
+                                    data: validEvents,
+                                    skipDuplicates: true,
+                                })
+                                applied += res.count
+                            }
                         }
 
                         if (jadwalRows.length > 0) {
@@ -476,64 +504,110 @@ export async function POST(request: NextRequest) {
                             applied += res.count
                         }
 
+                        // Resolve actual DB Siswa IDs (handles NIS collisions where existing student kept its original DB ID)
+                        const dbStudents = await tx.siswa.findMany({ select: { id: true, nis: true } })
+                        const validSiswaIdSet = new Set(dbStudents.map((s) => s.id))
+                        const nisToDbId = new Map(dbStudents.map((s) => [s.nis, s.id]))
+                        const backupIdToDbId = new Map<string, string>()
+                        for (const s of siswaRows) {
+                            if (!s.id) continue
+                            const rawId = String(s.id)
+                            if (validSiswaIdSet.has(rawId)) {
+                                backupIdToDbId.set(rawId, rawId)
+                            } else if (s.nis && nisToDbId.has(String(s.nis))) {
+                                backupIdToDbId.set(rawId, nisToDbId.get(String(s.nis))!)
+                            }
+                        }
+                        const resolveSiswaId = (rawId: unknown): string | null => {
+                            if (!rawId) return null
+                            const key = String(rawId)
+                            if (backupIdToDbId.has(key)) return backupIdToDbId.get(key)!
+                            if (validSiswaIdSet.has(key)) return key
+                            return null
+                        }
+
                         if (riwayatRows.length > 0) {
-                            const res = await tx.riwayatKelas.createMany({
-                                data: riwayatRows
-                                    .filter((r) => r.siswaId && r.tahunAjaran)
-                                    .map((r) => ({
-                                        siswaId: String(r.siswaId),
+                            const validRiwayat = riwayatRows
+                                .map((r) => {
+                                    const siswaId = resolveSiswaId(r.siswaId)
+                                    if (!siswaId || !r.tahunAjaran) return null
+                                    return {
+                                        siswaId,
                                         kelas: Number(r.kelas ?? 1),
                                         tahunAjaran: String(r.tahunAjaran),
                                         status: r.status ? String(r.status) : "aktif",
-                                    })),
-                                skipDuplicates: true,
-                            })
-                            applied += res.count
+                                    }
+                                })
+                                .filter((x): x is NonNullable<typeof x> => x !== null)
+                            if (validRiwayat.length > 0) {
+                                const res = await tx.riwayatKelas.createMany({
+                                    data: validRiwayat,
+                                    skipDuplicates: true,
+                                })
+                                applied += res.count
+                            }
                         }
 
                         if (absensiRows.length > 0) {
-                            const res = await tx.absensi.createMany({
-                                data: absensiRows
-                                    .filter((a) => a.siswaId && a.tanggal && a.status)
-                                    .map((a) => ({
-                                        siswaId: String(a.siswaId),
+                            const validAbsensi = absensiRows
+                                .map((a) => {
+                                    const siswaId = resolveSiswaId(a.siswaId)
+                                    const tanggal = safeDateUTC(a.tanggal)
+                                    if (!siswaId || !tanggal || !a.status) return null
+                                    return {
+                                        siswaId,
                                         kelas: Number(a.kelas ?? 1),
-                                        tanggal: new Date(String(a.tanggal)),
+                                        tanggal,
                                         status: String(a.status),
                                         tahunAjaran: a.tahunAjaran ? String(a.tahunAjaran) : "2026/2027",
                                         semester: Number(a.semester || 1),
-                                    })),
-                                skipDuplicates: true,
-                            })
-                            applied += res.count
+                                    }
+                                })
+                                .filter((x): x is NonNullable<typeof x> => x !== null)
+                            if (validAbsensi.length > 0) {
+                                const res = await tx.absensi.createMany({
+                                    data: validAbsensi,
+                                    skipDuplicates: true,
+                                })
+                                applied += res.count
+                            }
                         }
 
                         if (nilaiRows.length > 0) {
-                            const res = await tx.nilai.createMany({
-                                data: nilaiRows
-                                    .filter((n) => n.siswaId && n.mapel && n.jenisNilai && n.nilai !== undefined)
-                                    .map((n) => ({
-                                        siswaId: String(n.siswaId),
+                            const validNilai = nilaiRows
+                                .map((n) => {
+                                    const siswaId = resolveSiswaId(n.siswaId)
+                                    const num = Number(n.nilai)
+                                    if (!siswaId || !n.mapel || !n.jenisNilai || !Number.isFinite(num)) return null
+                                    return {
+                                        siswaId,
                                         kelas: Number(n.kelas ?? 1),
                                         tahunAjaran: n.tahunAjaran ? String(n.tahunAjaran) : "2026/2027",
                                         semester: Number(n.semester || 1),
                                         mapel: String(n.mapel),
                                         jenisNilai: String(n.jenisNilai),
-                                        nilai: Number(n.nilai),
-                                    })),
-                                skipDuplicates: true,
-                            })
-                            applied += res.count
+                                        nilai: num,
+                                    }
+                                })
+                                .filter((x): x is NonNullable<typeof x> => x !== null)
+                            if (validNilai.length > 0) {
+                                const res = await tx.nilai.createMany({
+                                    data: validNilai,
+                                    skipDuplicates: true,
+                                })
+                                applied += res.count
+                            }
                         }
 
                         if (jurnalRows.length > 0) {
-                            const res = await tx.jurnal.createMany({
-                                data: jurnalRows
-                                    .filter((j) => j.id && j.kelas && j.tanggal && j.mapel && j.materi)
-                                    .map((j) => ({
+                            const validJurnal = jurnalRows
+                                .map((j) => {
+                                    const tanggal = safeDateUTC(j.tanggal)
+                                    if (!j.id || !j.kelas || !tanggal || !j.mapel || !j.materi) return null
+                                    return {
                                         id: String(j.id),
                                         kelas: Number(j.kelas),
-                                        tanggal: new Date(String(j.tanggal)),
+                                        tanggal,
                                         jamKe: String(j.jamKe || "1"),
                                         mapel: String(j.mapel),
                                         materi: String(j.materi),
@@ -549,10 +623,16 @@ export async function POST(request: NextRequest) {
                                         paraf: j.paraf ? String(j.paraf) : null,
                                         tahunAjaran: j.tahunAjaran ? String(j.tahunAjaran) : "2026/2027",
                                         semester: Number(j.semester || 1),
-                                    })),
-                                skipDuplicates: true,
-                            })
-                            applied += res.count
+                                    }
+                                })
+                                .filter((x): x is NonNullable<typeof x> => x !== null)
+                            if (validJurnal.length > 0) {
+                                const res = await tx.jurnal.createMany({
+                                    data: validJurnal,
+                                    skipDuplicates: true,
+                                })
+                                applied += res.count
+                            }
                         }
 
                         if (bukuRows.length > 0) {
@@ -577,6 +657,7 @@ export async function POST(request: NextRequest) {
                         }
 
                         if (asetRows.length > 0) {
+                            const wibYear = getWIBDateParts().year
                             const res = await tx.aset.createMany({
                                 data: asetRows
                                     .filter((a) => a.id && a.namaAset && a.kib)
@@ -588,12 +669,12 @@ export async function POST(request: NextRequest) {
                                         jumlah: Number(a.jumlah || 1),
                                         kondisi: String(a.kondisi || "Baik"),
                                         lokasi: a.lokasi ? String(a.lokasi) : null,
-                                        tahunPerolehan: Number(a.tahunPerolehan || new Date().getFullYear()),
+                                        tahunPerolehan: Number(a.tahunPerolehan || wibYear),
                                         sumberDana: String(a.sumberDana || "BOS Reguler"),
                                         hargaPerolehan: Number(a.hargaPerolehan || 0),
                                         nilaiPerUnit: a.nilaiPerUnit !== null && a.nilaiPerUnit !== undefined ? Number(a.nilaiPerUnit) : null,
                                         buktiKepemilikan: a.buktiKepemilikan ? String(a.buktiKepemilikan) : null,
-                                        tanggalBeli: a.tanggalBeli ? new Date(String(a.tanggalBeli)) : null,
+                                        tanggalBeli: a.tanggalBeli ? safeDateUTC(a.tanggalBeli) : null,
                                         keterangan: a.keterangan ? String(a.keterangan) : null,
                                     })),
                                 skipDuplicates: true,

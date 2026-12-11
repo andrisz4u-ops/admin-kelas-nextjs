@@ -22,8 +22,9 @@ export function Modal({
     showCloseButton = true,
 }: ModalProps) {
     useEffect(() => {
+        if (!isOpen) return
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && isOpen) {
+            if (e.key === "Escape") {
                 onClose()
             }
         }
@@ -50,36 +51,44 @@ export function Modal({
         >
             {/* Backdrop */}
             <div
-                className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
+                className="fixed inset-0 bg-slate-900/45 backdrop-blur-[2px] transition-opacity"
                 onClick={onClose}
                 aria-hidden="true"
             />
 
             {/* Modal Dialog Content */}
             <div
-                className={`relative w-full ${maxWidthStyles[maxWidth]} bg-white rounded-2xl border border-neutral-200 shadow-2xl z-10 overflow-hidden animate-in zoom-in-95 duration-200`}
+                className={`relative w-full ${maxWidthStyles[maxWidth]} bg-white rounded-2xl border border-[var(--border-subtle)] shadow-[var(--shadow-modal)] z-10 overflow-hidden my-auto`}
             >
                 {(title || showCloseButton) && (
-                    <div className="flex items-center justify-between p-5 border-b border-neutral-100">
-                        <div>
-                            {title && <h3 className="text-lg font-bold text-neutral-900 tracking-tight">{title}</h3>}
-                            {description && <p className="text-xs text-neutral-500 mt-0.5">{description}</p>}
+                    <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[var(--border-subtle)] bg-slate-50/60">
+                        <div className="min-w-0">
+                            {title && (
+                                <h3 className="font-display text-lg font-bold text-[var(--ink-primary)] tracking-tight">
+                                    {title}
+                                </h3>
+                            )}
+                            {description && (
+                                <p className="text-xs text-[var(--ink-muted)] mt-0.5 leading-relaxed">
+                                    {description}
+                                </p>
+                            )}
                         </div>
                         {showCloseButton && (
                             <button
                                 type="button"
                                 onClick={onClose}
                                 aria-label="Tutup dialog"
-                                className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-colors"
+                                className="p-1.5 -mr-1 text-slate-400 hover:text-[var(--ink-primary)] hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0"
                             >
-                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                                 </svg>
                             </button>
                         )}
                     </div>
                 )}
-                <div className="p-5">{children}</div>
+                <div className="p-6 max-h-[82vh] overflow-y-auto">{children}</div>
             </div>
         </div>
     )

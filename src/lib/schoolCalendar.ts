@@ -85,6 +85,27 @@ export const SCHOOL_CALENDAR_2025_2026 = {
 
 export const getCalendar = (tahunAjaran: string) => {
     if (tahunAjaran === "2026/2027") return SCHOOL_CALENDAR_2026_2027
+    if (tahunAjaran === "2025/2026") return SCHOOL_CALENDAR_2025_2026
+
+    const match = String(tahunAjaran || "").trim().match(/^(\d{4})\/(\d{4})$/)
+    if (match) {
+        const startYear = parseInt(match[1], 10)
+        const endYear = parseInt(match[2], 10)
+        return {
+            academicYear: `${startYear}/${endYear}`,
+            semester1: {
+                start: new Date(Date.UTC(startYear, 6, 13, 0, 0, 0, 0)),
+                end: new Date(Date.UTC(startYear, 11, 24, 23, 59, 59, 999)),
+            },
+            semester2: {
+                start: new Date(Date.UTC(endYear, 0, 11, 0, 0, 0, 0)),
+                end: new Date(Date.UTC(endYear, 5, 26, 23, 59, 59, 999)),
+            },
+            holidays: [] as string[],
+            specialDays: [] as Array<{ date: string; title: string; type: string }>,
+        }
+    }
+
     return SCHOOL_CALENDAR_2025_2026
 }
 

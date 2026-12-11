@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
-import { extractExcelCellText, parseIndonesianNumber } from "@/lib/security"
+import { extractExcelCellText, parseIndonesianNumber, hasActiveSession } from "@/lib/security"
+import { getWIBDateParts } from "@/lib/dateUtils"
 
 export const dynamic = "force-dynamic"
 
@@ -17,7 +18,7 @@ const MAX_IMPORT_ROWS = 2000
 export async function POST(request: Request) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
             keterangan: string | null
         }[] = []
 
-        const currentYear = new Date().getFullYear()
+        const currentYear = getWIBDateParts().year
 
         // Skip header row (row 1), start from row 2
         worksheet.eachRow((row, rowNumber) => {

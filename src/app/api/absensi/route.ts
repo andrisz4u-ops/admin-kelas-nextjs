@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { absensiService } from "@/services/absensiService"
-import { checkHomeroomWriteAccess } from "@/lib/security"
+import { checkHomeroomWriteAccess, hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -13,7 +13,7 @@ const VALID_ATTENDANCE_STATUSES = new Set(["H", "S", "I", "A"])
 export async function GET(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
             return NextResponse.json({ error: "Kelas harus berupa angka 1-6" }, { status: 400 })
         }
 
-        if (session.user.role === "guru" && session.user.kelas && kelas !== session.user.kelas) {
+        if (session.user.role === "guru" && (!session.user.kelas || kelas !== session.user.kelas)) {
             return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat absensi kelas Anda sendiri." }, { status: 403 })
         }
 
@@ -45,7 +45,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -55,7 +55,13 @@ export async function POST(request: NextRequest) {
         const entries = body.entries
         const kelasParam = body.kelas ? parseInt(String(body.kelas), 10) : null
         const bodyTahunAjaran = body.tahunAjaran
-        const bodySemester = body.semester ? parseInt(String(body.semester), 10) : undefined
+        const bodySemester = body.semester !== undefined && body.semester !== null && body.semester !== ""
+            ? parseInt(String(body.semester), 10)
+            : undefined
+
+        if (bodySemester !== undefined && bodySemester !== 1 && bodySemester !== 2) {
+            return NextResponse.json({ error: "Semester harus 1 atau 2" }, { status: 400 })
+        }
 
         if (!Array.isArray(entries) || entries.length === 0) {
             return NextResponse.json({ error: "Entries harus berupa array yang tidak kosong" }, { status: 400 })

@@ -1,75 +1,261 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f3f4f6;
-  --foreground: #111111;
-  --vercel-blue: #0070f3;
-  --vercel-cyan: #50e3c2;
-  --vercel-violet: #7928ca;
-  --vercel-pink: #ff0080;
-  --vercel-red: #ff4d4f;
-  --accents-1: #fafafa;
-  --accents-2: #eaeaea;
-  --accents-3: #999999;
-  --accents-4: #888888;
-  --accents-5: #666666;
-  --accents-6: #444444;
-  --accents-7: #333333;
-  --accents-8: #111111;
-  --sidebar: #ffffff;
-  --border: #e5e7eb;
+  /* Core Palette — Buku Induk Modern (SDN 2 Nangerang) */
+  --surface-canvas: #f4f6f9;
+  --surface-card: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-muted: #eef2f6;
+
+  --ink-primary: #0f172a;
+  --ink-secondary: #334155;
+  --ink-muted: #526075;
+  --ink-subtle: #64748b;
+
+  /* Institutional Brand — Deep Tut Wuri Cerulean */
+  --brand-primary: #1b4965;
+  --brand-primary-hover: #14384e;
+  --brand-primary-active: #0f2b3d;
+  --brand-soft: #ebf3f8;
+  --brand-ring: rgba(27, 73, 101, 0.22);
+
+  /* Accent & Semantic Statuses */
+  --brand-accent: #0d9488;
+  --status-success: #0f766e;
+  --status-success-bg: #f0fdfa;
+  --status-warning: #b45309;
+  --status-warning-bg: #fffbeb;
+  --status-danger: #be123c;
+  --status-danger-bg: #fff1f2;
+  --status-info: #1d4ed8;
+  --status-info-bg: #eff6ff;
+
+  /* Borders & Elevation */
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+  --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.06), 0 10px 24px rgba(15, 23, 42, 0.05);
+  --shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08);
+
+  /* Backwards-compatible legacy aliases */
+  --background: var(--surface-canvas);
+  --foreground: var(--ink-primary);
+  --sidebar: var(--surface-card);
+  --border: var(--border-subtle);
+  --accents-1: #f8fafc;
+  --accents-2: #e2e8f0;
+  --accents-3: #94a3b8;
+  --accents-4: #64748b;
+  --accents-5: #526075;
+  --accents-6: #334155;
+  --accents-7: #1e293b;
+  --accents-8: #0f172a;
+  --vercel-blue: var(--brand-primary);
+  --vercel-cyan: var(--brand-accent);
+  --vercel-violet: #6d28d9;
+  --vercel-pink: #be123c;
+  --vercel-red: #dc2626;
 }
 
-* {
-  box-sizing: border-box;
+@theme inline {
+  --font-sans: var(--font-ibm-plex), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-ibm-plex), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: var(--surface-canvas);
+  --color-surface: var(--surface-card);
+  --color-brand: var(--brand-primary);
+  --color-brand-hover: var(--brand-primary-hover);
+  --color-brand-soft: var(--brand-soft);
+  --color-accent: var(--brand-accent);
+  --color-ink: var(--ink-primary);
+  --color-ink-muted: var(--ink-muted);
 }
 
-body {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  background-color: var(--background);
-  color: var(--foreground);
-  -webkit-font-smoothing: antialiased;
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+
+  /* Accessible Keyboard Focus */
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
+  }
 }
 
-/* Utilities */
-.turbo-card {
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  /* Slightly rounded, like the Turbo popup */
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-  /* Soft shadow */
-  transition: all 0.2s ease;
-}
+@layer components {
+  /* Signature Institutional Surface & Ledger Utilities */
+  .surface-card,
+  .turbo-card {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  }
 
-.turbo-card:hover {
-  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.08);
-  transform: translateY(-1px);
-}
+  .surface-card-interactive:hover,
+  .turbo-card-interactive:hover {
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-1px);
+  }
 
-.turbo-sidebar {
-  background: white;
-  border-right: 1px solid var(--border);
-}
+  .turbo-sidebar {
+    background: var(--surface-card);
+    border-right: 1px solid var(--border-subtle);
+  }
 
-.turbo-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 8px;
-  border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  background: var(--accents-2);
-  color: var(--accents-7);
-}
+  .turbo-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    background: var(--brand-soft);
+    color: var(--brand-primary);
+    border: 1px solid rgba(27, 73, 101, 0.14);
+  }
 
-.turbo-gradient-text {
-  background: linear-gradient(to right, #0070f3, #7928ca);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  .turbo-gradient-text {
+    background: linear-gradient(135deg, var(--brand-primary), var(--brand-accent));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* Signature Tut Wuri Ledger Rail Accent */
+  .ledger-rail {
+    position: relative;
+  }
+
+  .ledger-rail::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.375rem;
+    bottom: 0.375rem;
+    width: 3px;
+    border-radius: 9999px;
+    background: var(--brand-primary);
+  }
+
+  /* Reusable Input & Table Conventions */
+  .input-field {
+    width: 100%;
+    background: var(--surface-card);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 0.5625rem 0.875rem;
+    font-size: 0.875rem;
+    color: var(--ink-primary);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+  }
+
+  .input-field::placeholder {
+    color: #94a3b8;
+  }
+
+  .input-field:hover:not(:disabled) {
+    border-color: #94a3b8;
+  }
+
+  .input-field:focus {
+    outline: none;
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 3px var(--brand-ring);
+  }
+
+  .input-field:disabled {
+    background: var(--surface-muted);
+    color: var(--ink-subtle);
+    cursor: not-allowed;
+  }
+
+  /* Sticky Data Ledger Table Helpers */
+  .table-ledger {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.875rem;
+  }
+
+  .table-ledger thead th {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: #f8fafc;
+    color: var(--ink-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 0.75rem 1rem;
+    white-space: nowrap;
+  }
+
+  .table-ledger tbody td {
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid #f1f5f9;
+    color: var(--ink-primary);
+    vertical-align: middle;
+  }
+
+  .table-ledger tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .table-ledger tbody tr {
+    transition: background-color 0.12s ease;
+  }
+
+  .table-ledger tbody tr:hover {
+    background-color: #f8fafc;
+  }
+
+  /* Refined Subtle Architectural Grid Background (for Login / Hero accents) */
+  .bg-ledger-grid {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
 }
 
 /* Scrollbar */
@@ -79,15 +265,19 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--accents-3);
-  border-radius: 3px;
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-/* Print Styles */
+/* Print Styles — preserved for Jurnal, Rekap, and Leger printing */
 @media print {
   @page {
     size: auto;

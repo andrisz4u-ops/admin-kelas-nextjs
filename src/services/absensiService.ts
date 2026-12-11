@@ -22,10 +22,7 @@ export const absensiService = {
 
         return prisma.absensi.findMany({
             where: {
-                OR: [
-                    { kelas },
-                    { siswa: { kelas, status: "aktif" } },
-                ],
+                kelas,
                 tanggal: {
                     gte: queryDate,
                     lte: queryDateEnd,
@@ -53,11 +50,14 @@ export const absensiService = {
     }) {
         const { entries, targetKelas, bodyTahunAjaran, bodySemester } = params
 
-        let targetDateNormalized: Date | null = null
+        const distinctDates = new Map<string, Date>()
 
         const upsertOps = entries.map((entry) => {
             const dateNormalized = parseToUTCMidnight(entry.tanggal)
-            if (!targetDateNormalized) targetDateNormalized = dateNormalized
+            const dateKey = formatUTCDateString(dateNormalized)
+            if (!distinctDates.has(dateKey)) {
+                distinctDates.set(dateKey, dateNormalized)
+            }
 
             // Use explicit bodyTahunAjaran/bodySemester if provided; otherwise auto-detect from entry date so backdating works accurately
             const autoDetected = determineTahunAjaranSemester(dateNormalized)
@@ -91,53 +91,57 @@ export const absensiService = {
         // Batch execution
         await prisma.$transaction(upsertOps)
 
-        // Sinkronisasi otomatis ke Jurnal jika ada agenda pada tanggal dan kelas ini
-        if (targetDateNormalized && targetKelas) {
+        // Sinkronisasi otomatis ke Jurnal untuk setiap tanggal yang disimpan
+        if (distinctDates.size > 0 && targetKelas) {
             try {
-                const absentList = await prisma.absensi.findMany({
-                    where: {
-                        kelas: targetKelas,
-                        tanggal: targetDateNormalized,
-                    },
-                    include: {
-                        siswa: { select: { nama: true } },
-                    },
-                })
-
-                const sNames = absentList.filter((a) => a.status === "S").map((a) => a.siswa.nama)
-                const iNames = absentList.filter((a) => a.status === "I").map((a) => a.siswa.nama)
-                const aNames = absentList.filter((a) => a.status === "A").map((a) => a.siswa.nama)
-
-                const s = sNames.length
-                const i = iNames.length
-                const a = aNames.length
-                const tdkHadir = s + i + a
-
                 const allActiveStudents = await prisma.siswa.count({
                     where: { kelas: targetKelas, status: "aktif" },
                 })
-                const jmlHadir = Math.max(0, allActiveStudents - tdkHadir)
 
-                const notes = []
-                if (s > 0) notes.push(`Sakit: ${sNames.join(", ")}`)
-                if (i > 0) notes.push(`Izin: ${iNames.join(", ")}`)
-                if (a > 0) notes.push(`Alpa: ${aNames.join(", ")}`)
-                const siswaAbsenStr = notes.join(" | ") || null
+                for (const targetDateNormalized of distinctDates.values()) {
+                    const absentList = await prisma.absensi.findMany({
+                        where: {
+                            kelas: targetKelas,
+                            tanggal: targetDateNormalized,
+                            siswa: { status: { not: "nonaktif" } },
+                        },
+                        include: {
+                            siswa: { select: { nama: true } },
+                        },
+                    })
 
-                await prisma.jurnal.updateMany({
-                    where: {
-                        kelas: targetKelas,
-                        tanggal: targetDateNormalized,
-                    },
-                    data: {
-                        siswaAbsen: siswaAbsenStr,
-                        jmlSakit: s,
-                        jmlIzin: i,
-                        jmlAlpha: a,
-                        jmlHadir,
-                        jmlTdkHadir: tdkHadir,
-                    },
-                })
+                    const sNames = absentList.filter((a) => a.status === "S").map((a) => a.siswa.nama)
+                    const iNames = absentList.filter((a) => a.status === "I").map((a) => a.siswa.nama)
+                    const aNames = absentList.filter((a) => a.status === "A").map((a) => a.siswa.nama)
+
+                    const s = sNames.length
+                    const i = iNames.length
+                    const a = aNames.length
+                    const tdkHadir = s + i + a
+                    const baseTotal = allActiveStudents > 0 ? allActiveStudents : absentList.length
+                    const jmlHadir = Math.max(0, baseTotal - tdkHadir)
+
+                    const notes = []
+                    if (s > 0) notes.push(`Sakit: ${sNames.join(", ")}`)
+                    if (i > 0) notes.push(`Izin: ${iNames.join(", ")}`)
+                    if (a > 0) notes.push(`Alpa: ${aNames.join(", ")}`)
+                    const siswaAbsenStr = notes.join(" | ") || null
+
+                    await prisma.jurnal.updateMany({
+                        where: {
+                            kelas: targetKelas,
+                            tanggal: targetDateNormalized,
+                        },
+                        data: {
+                            siswaAbsen: siswaAbsenStr,
+                            jmlSakit: s,
+                            jmlIzin: i,
+                            jmlAlpha: a,
+                            jmlHadir,
+                            jmlTdkHadir: tdkHadir,
+                        },
+                    })
+                }
             } catch (err) {
                 console.error("Auto-sync jurnal error:", err)
             }
@@ -190,18 +194,44 @@ export const absensiService = {
             }
         }
 
-        // Ambil data siswa: prioritaskan RiwayatKelas historis, fallback ke Siswa aktif
+        // Ambil data siswa: prioritaskan RiwayatKelas historis (exclude nonaktif), gabungkan siswa aktif untuk tahun berjalan
+        const activeSchoolYear = schoolSettings?.tahunAjaran || defaultYear
+        const isCurrentActiveYear = currentAcademicYear === activeSchoolYear
+
         const riwayat = await prisma.riwayatKelas.findMany({
-            where: { kelas, tahunAjaran: currentAcademicYear },
+            where: { kelas, tahunAjaran: currentAcademicYear, status: { not: "nonaktif" } },
             include: {
-                siswa: { select: { id: true, nis: true, nama: true, namaOrtu: true, noHp: true } },
+                siswa: { select: { id: true, nis: true, nama: true, namaOrtu: true, noHp: true, status: true } },
             },
             orderBy: { siswa: { nama: "asc" } },
         })
 
         let students: { id: string; nis: string; nama: string; namaOrtu: string | null; noHp: string | null }[] = []
         if (riwayat.length > 0) {
-            students = riwayat.map((r) => r.siswa)
+            const studentMap = new Map<string, { id: string; nis: string; nama: string; namaOrtu: string | null; noHp: string | null }>()
+            for (const r of riwayat) {
+                if (!isCurrentActiveYear || r.siswa.status !== "nonaktif") {
+                    studentMap.set(r.siswa.id, {
+                        id: r.siswa.id,
+                        nis: r.siswa.nis,
+                        nama: r.siswa.nama,
+                        namaOrtu: r.siswa.namaOrtu,
+                        noHp: r.siswa.noHp,
+                    })
+                }
+            }
+            if (isCurrentActiveYear) {
+                const activeCurrent = await prisma.siswa.findMany({
+                    where: { kelas, status: "aktif" },
+                    select: { id: true, nis: true, nama: true, namaOrtu: true, noHp: true },
+                })
+                for (const s of activeCurrent) {
+                    if (!studentMap.has(s.id)) {
+                        studentMap.set(s.id, s)
+                    }
+                }
+            }
+            students = Array.from(studentMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, "id"))
         } else {
             students = await prisma.siswa.findMany({
                 where: { kelas, status: "aktif" },
@@ -212,23 +242,24 @@ export const absensiService = {
 
         const studentIds = students.map((s) => s.id)
 
-        const absensi = await prisma.absensi.findMany({
-            where: {
-                OR: [
-                    { kelas, tahunAjaran: currentAcademicYear },
-                    { siswaId: { in: studentIds } },
-                ],
-                tanggal: {
-                    gte: startDate,
-                    lte: endDate,
-                },
-            },
-            select: {
-                siswaId: true,
-                tanggal: true,
-                status: true,
-            },
-        })
+        // Scope strictly to the class's studentIds so transferred/nonaktif students never inflate recordedDates
+        const absensi =
+            studentIds.length > 0
+                ? await prisma.absensi.findMany({
+                      where: {
+                          siswaId: { in: studentIds },
+                          tanggal: {
+                              gte: startDate,
+                              lte: endDate,
+                          },
+                      },
+                      select: {
+                          siswaId: true,
+                          tanggal: true,
+                          status: true,
+                      },
+                  })
+                : []
 
         // Hitung total hari efektif KBM dari DB kalender
         const dbHolidayEvents = await prisma.kalenderEvent.findMany({

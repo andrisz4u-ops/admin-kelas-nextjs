@@ -190,7 +190,12 @@ export async function exportLegerNilaiToExcel(params: {
 
     // Signatures
     ws.addRow([])
-    const todayStr = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })
+    const todayStr = new Date().toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        timeZone: "Asia/Jakarta",
+    })
     const rightCol = Math.max(4, totalCols - 3)
 
     const s1 = ws.addRow(new Array(totalCols).fill(""))
@@ -225,11 +230,17 @@ export async function exportLegerNilaiToExcel(params: {
     sName.getCell(rightCol).alignment = { horizontal: "center" }
     sName.getCell(rightCol).font = { bold: true, underline: true }
 
+    const formatNip = (raw?: string) => {
+        const trimmed = (raw || "").trim()
+        if (!trimmed || trimmed === "-") return "NIP. -"
+        return /^NIP\.?/i.test(trimmed) ? trimmed : `NIP. ${trimmed}`
+    }
+
     const sNip = ws.addRow(new Array(totalCols).fill(""))
-    sNip.getCell(1).value = params.nipKepsek ? `NIP. ${params.nipKepsek}` : "NIP. -"
+    sNip.getCell(1).value = formatNip(params.nipKepsek)
     ws.mergeCells(sNip.number, 1, sNip.number, 3)
     sNip.getCell(1).alignment = { horizontal: "center" }
-    sNip.getCell(rightCol).value = params.waliNip ? `NIP. ${params.waliNip}` : "NIP. -"
+    sNip.getCell(rightCol).value = formatNip(params.waliNip)
     ws.mergeCells(sNip.number, rightCol, sNip.number, totalCols)
     sNip.getCell(rightCol).alignment = { horizontal: "center" }
 

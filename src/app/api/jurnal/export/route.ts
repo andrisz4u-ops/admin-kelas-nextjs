@@ -5,7 +5,7 @@ import { kalenderService } from "@/services/kalenderService"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
-import { sanitizeFilename, sanitizeExcelCell } from "@/lib/security"
+import { sanitizeFilename, sanitizeExcelCell, hasActiveSession } from "@/lib/security"
 import { formatUTCDateString, getWIBDateString, parseToUTCMidnight } from "@/lib/dateUtils"
 
 export const dynamic = "force-dynamic"
@@ -478,7 +478,7 @@ function renderDailyWorksheet(
 export async function POST(req: NextRequest) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
@@ -498,12 +498,20 @@ export async function POST(req: NextRequest) {
             waliKelas: bodyWaliKelas
         } = body
 
-        // Enforce class isolation for homeroom guru
-        if (session.user.role === "guru" && bodyKelas && session.user.kelas && Number(bodyKelas) !== session.user.kelas) {
-            return NextResponse.json(
-                { error: `Akses ditolak. Anda hanya berhak mengekspor jurnal kelas ${session.user.kelas}.` },
-                { status: 403 }
-            )
+        // Enforce class isolation for homeroom guru (including null kelas)
+        if (session.user.role === "guru") {
+            if (!session.user.kelas) {
+                return NextResponse.json(
+                    { error: "Akses ditolak. Akun guru Anda belum memiliki penugasan kelas." },
+                    { status: 403 }
+                )
+            }
+            if (bodyKelas && Number(bodyKelas) !== session.user.kelas) {
+                return NextResponse.json(
+                    { error: `Akses ditolak. Anda hanya berhak mengekspor jurnal kelas ${session.user.kelas}.` },
+                    { status: 403 }
+                )
+            }
         }
 
         if (!Array.isArray(printItems) || printItems.length === 0) {

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
-import { validateProfilePhotoUrl } from "@/lib/security"
+import { validateProfilePhotoUrl, hasActiveSession } from "@/lib/security"
 
 const DEFAULT_SCHOOL_NAME = "SDN 2 Nangerang"
 const DEFAULT_ALAMAT = "Kp. Peuntas Rt 08/03 Desa Nangerang Kec. Wanayasa Kab. Purwakarta 41174"
@@ -17,8 +17,8 @@ export async function GET() {
         const settings = await prisma.schoolSettings.findFirst()
         const defaultYear = getDefaultAcademicYear()
 
-        // Only return PII (kepalaSekolah & nipKepsek) to authenticated users
-        if (!session) {
+        // Only return PII (kepalaSekolah & nipKepsek) to authenticated users with an active session
+        if (!hasActiveSession(session)) {
             return NextResponse.json({
                 id: settings?.id || "main",
                 namaSekolah: settings?.namaSekolah || DEFAULT_SCHOOL_NAME,
@@ -65,7 +65,7 @@ export async function GET() {
 export async function POST(request: Request) {
     try {
         const session = await getServerSession(authOptions)
-        if (!session) {
+        if (!hasActiveSession(session)) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
