@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
 import { sanitizeExcelCell, hasActiveSession } from "@/lib/security"
 import { formatUTCDateString } from "@/lib/dateUtils"
+import { computeAssetDepreciation } from "@/lib/assetDepreciation"
 
 export const dynamic = 'force-dynamic'
 
@@ -49,7 +50,7 @@ export async function GET() {
             const ws = workbook.addWorksheet(sheetName, {
                 pageSetup: { orientation: "landscape", paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
             })
-            const totalCols = 14
+            const totalCols = 18
 
             const kop = [
                 { text: `PEMERINTAH KABUPATEN ${kabupaten}`, size: 11, bold: true },
@@ -68,7 +69,9 @@ export async function GET() {
             })
             ws.addRow([])
 
-            const colWidths = [5, 8, 32, 18, 8, 13, 16, 12, 14, 16, 15, 13, 18, 22]
+            // Keep columns 1..11 positions intact for Sprint 7 KIB alignment guarantees,
+            // append Kode Barang, Umur Ekonomis, and Nilai Buku (Penyusutan) at cols 12..14.
+            const colWidths = [5, 8, 32, 18, 8, 13, 16, 10, 14, 16, 18, 18, 14, 20, 15, 13, 18, 24]
             ws.columns = colWidths.map((w) => ({ width: w }))
 
             const headerRow = ws.addRow([
@@ -81,7 +84,11 @@ export async function GET() {
                 "Lokasi",
                 "Tahun",
                 "Sumber Dana",
-                "Harga Perolehan",
+                "Harga Satuan",
+                "Total Nilai",
+                "Kode Barang",
+                "Umur Ekonomis",
+                "Nilai Buku (Penyusutan)",
                 "Nilai/Unit",
                 "Tgl Beli",
                 "Bukti Kepemilikan",
@@ -96,10 +103,23 @@ export async function GET() {
             })
 
             let totalNilai = 0
+            let totalNilaiBuku = 0
             let totalUnit = 0
             rows.forEach((aset, idx) => {
-                totalNilai += (aset.hargaPerolehan || 0) * (aset.jumlah || 1)
+                const rowTotalNilai = (aset.hargaPerolehan || 0) * (aset.jumlah || 1)
+                const dep = computeAssetDepreciation(aset)
+                totalNilai += rowTotalNilai
+                totalNilaiBuku += dep.nilaiBukuTotal
                 totalUnit += aset.jumlah || 0
+
+                const kodeBarangLabel = aset.kodeBarang
+                    ? (aset.nomorRegister ? `${aset.kodeBarang} / ${aset.nomorRegister}` : aset.kodeBarang)
+                    : (aset.nomorRegister ? `Reg. ${aset.nomorRegister}` : "-")
+                const umurLabel = dep.umurEkonomis !== null ? `${dep.umurEkonomis} thn` : "Tidak Menyusut"
+                const ketText = aset.statusAset === "dihapuskan"
+                    ? `[DIHAPUSKAN] ${aset.keterangan || ""}`.trim()
+                    : (aset.keterangan || "-")
+
                 const r = ws.addRow([
                     idx + 1,
                     sanitizeExcelCell(aset.kib),
@@ -111,29 +131,46 @@ export async function GET() {
                     aset.tahunPerolehan,
                     sanitizeExcelCell(aset.sumberDana),
                     aset.hargaPerolehan,
+                    rowTotalNilai,
+                    sanitizeExcelCell(kodeBarangLabel),
+                    umurLabel,
+                    dep.nilaiBukuTotal,
                     aset.nilaiPerUnit ?? "",
                     aset.tanggalBeli ? formatUTCDateString(aset.tanggalBeli) : "-",
                     sanitizeExcelCell(aset.buktiKepemilikan || "-"),
-                    sanitizeExcelCell(aset.keterangan || "-"),
+                    sanitizeExcelCell(ketText),
                 ])
                 r.font = { name: "Arial", size: 9 }
                 r.getCell(10).numFmt = "#,##0"
+                r.getCell(11).numFmt = "#,##0"
+                r.getCell(14).numFmt = "#,##0"
                 if (aset.nilaiPerUnit !== null && aset.nilaiPerUnit !== undefined) {
-                    r.getCell(11).numFmt = "#,##0"
+                    r.getCell(15).numFmt = "#,##0"
                 }
                 r.eachCell((cell, colNum) => {
                     cell.border = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } }
                     cell.alignment = {
-                        horizontal: colNum === 3 || colNum === 7 || colNum === 14 ? "left" : colNum === 10 || colNum === 11 ? "right" : "center",
+                        horizontal:
+                            colNum === 3 || colNum === 7 || colNum === 18
+                                ? "left"
+                                : colNum === 10 || colNum === 11 || colNum === 14 || colNum === 15
+                                    ? "right"
+                                    : "center",
                         vertical: "middle",
                     }
                 })
             })
 
-            // Total Row
-            const tRow = ws.addRow(["", "", "TOTAL", "", totalUnit, "", "", "", "", totalNilai, "", "", "", ""])
+            // Total Row (aligned directly under Jumlah [col 5], Total Nilai [col 11], and Nilai Buku [col 14])
+            const tRow = ws.addRow([
+                "", "", "TOTAL", "", totalUnit, "", "", "", "", "", totalNilai, "", "", totalNilaiBuku, "", "", "", "",
+            ])
             tRow.font = { name: "Arial", size: 9, bold: true }
-            tRow.getCell(10).numFmt = "#,##0"
+            tRow.getCell(11).numFmt = "#,##0"
+            tRow.getCell(11).alignment = { horizontal: "right", vertical: "middle" }
+            tRow.getCell(14).numFmt = "#,##0"
+            tRow.getCell(14).alignment = { horizontal: "right", vertical: "middle" }
+            tRow.getCell(5).alignment = { horizontal: "center", vertical: "middle" }
             tRow.eachCell((cell) => {
                 cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF6FF" } }
                 cell.border = { top: { style: "medium" }, left: { style: "thin" }, bottom: { style: "medium" }, right: { style: "thin" } }
@@ -147,31 +184,34 @@ export async function GET() {
                 year: "numeric",
                 timeZone: "Asia/Jakarta",
             })
+            const sigStart = totalCols - 3
+            const sigEnd = totalCols
+
             const s1 = ws.addRow(new Array(totalCols).fill(""))
-            s1.getCell(11).value = `${kecamatan}, ${todayStr}`
-            ws.mergeCells(s1.number, 11, s1.number, 14)
-            s1.getCell(11).alignment = { horizontal: "center" }
+            s1.getCell(sigStart).value = `${kecamatan}, ${todayStr}`
+            ws.mergeCells(s1.number, sigStart, s1.number, sigEnd)
+            s1.getCell(sigStart).alignment = { horizontal: "center" }
 
             const s2 = ws.addRow(new Array(totalCols).fill(""))
-            s2.getCell(11).value = "Kepala Sekolah"
-            ws.mergeCells(s2.number, 11, s2.number, 14)
-            s2.getCell(11).alignment = { horizontal: "center" }
-            s2.getCell(11).font = { bold: true }
+            s2.getCell(sigStart).value = "Kepala Sekolah"
+            ws.mergeCells(s2.number, sigStart, s2.number, sigEnd)
+            s2.getCell(sigStart).alignment = { horizontal: "center" }
+            s2.getCell(sigStart).font = { bold: true }
 
             ws.addRow([])
             ws.addRow([])
             ws.addRow([])
 
             const s3 = ws.addRow(new Array(totalCols).fill(""))
-            s3.getCell(11).value = sanitizeExcelCell(kepsekName)
-            ws.mergeCells(s3.number, 11, s3.number, 14)
-            s3.getCell(11).alignment = { horizontal: "center" }
-            s3.getCell(11).font = { bold: true, underline: true }
+            s3.getCell(sigStart).value = sanitizeExcelCell(kepsekName)
+            ws.mergeCells(s3.number, sigStart, s3.number, sigEnd)
+            s3.getCell(sigStart).alignment = { horizontal: "center" }
+            s3.getCell(sigStart).font = { bold: true, underline: true }
 
             const s4 = ws.addRow(new Array(totalCols).fill(""))
-            s4.getCell(11).value = kepsekNip
-            ws.mergeCells(s4.number, 11, s4.number, 14)
-            s4.getCell(11).alignment = { horizontal: "center" }
+            s4.getCell(sigStart).value = kepsekNip
+            ws.mergeCells(s4.number, sigStart, s4.number, sigEnd)
+            s4.getCell(sigStart).alignment = { horizontal: "center" }
         }
 
         buildSheet("Rekap Semua KIB", "Kartu Inventaris Barang (KIB A - E) — Rekap Keseluruhan", asetList)

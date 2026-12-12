@@ -1,7 +1,9 @@
 "use client"
 
 import { useState, useEffect, useMemo } from "react"
+import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
+import { isExclusiveMapel } from "@/lib/mapelConfig"
 import { Modal, Button, StatusBadge, EmptyState } from "@/components/ui"
 import {
     Jurnal,
@@ -37,6 +39,8 @@ export function AutoFillScheduleModal({
     onClose: () => void
     onSuccess: () => void
 }) {
+    const { data: session } = useSession()
+    const isHomeroomGuru = session?.user?.role === "guru"
     const [selectedDate, setSelectedDate] = useState(() => initialDate || getTodayYMD())
     const [selectedSlots, setSelectedSlots] = useState<Record<number, boolean>>({})
     const [loading, setLoading] = useState(false)
@@ -156,22 +160,34 @@ export function AutoFillScheduleModal({
         const map: Record<string, boolean> = {}
         existingJurnal.forEach((j) => {
             if (getItemYMD(j.tanggal) === selectedDate) {
-                const key = `${j.kelas || kelas}-${j.mapel.toLowerCase().trim()}`
+                const jamKey = String(j.jamKe || "").toLowerCase().trim()
+                const key = `${j.kelas || kelas}-${j.mapel.toLowerCase().trim()}-${jamKey}`
                 map[key] = true
             }
         })
         return map
     }, [existingJurnal, selectedDate, kelas])
 
+    const getSlotKey = (slot: (typeof daySlots)[number]) => {
+        const slotJamKe = (slot.jamKeStart === 0 ? "06.25 - 07.00" : slot.jamKeDisplay)
+            .toLowerCase()
+            .trim()
+        return `${slot.kelas || kelas}-${slot.mapel.toLowerCase().trim()}-${slotJamKe}`
+    }
+
+    const isSlotExclusiveBlocked = (slot: (typeof daySlots)[number]) =>
+        isHomeroomGuru && isExclusiveMapel(slot.mapel)
+
     useEffect(() => {
         const initial: Record<number, boolean> = {}
         daySlots.forEach((slot, idx) => {
-            const key = `${slot.kelas || kelas}-${slot.mapel.toLowerCase().trim()}`
-            const alreadyExists = !!existingMap[key]
-            initial[idx] = !alreadyExists
+            const alreadyExists = !!existingMap[getSlotKey(slot)]
+            const blocked = isSlotExclusiveBlocked(slot)
+            initial[idx] = !alreadyExists && !blocked
         })
         setSelectedSlots(initial)
-    }, [daySlots, existingMap, kelas])
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [daySlots, existingMap, kelas, isHomeroomGuru])
 
     const isWeekend = dayName === "Sabtu" || dayName === "Minggu"
     const selectedCount = Object.values(selectedSlots).filter(Boolean).length
@@ -179,16 +195,18 @@ export function AutoFillScheduleModal({
     const handleToggleAll = (val: boolean) => {
         const updated: Record<number, boolean> = {}
         daySlots.forEach((slot, idx) => {
-            const key = `${slot.kelas || kelas}-${slot.mapel.toLowerCase().trim()}`
-            const alreadyExists = !!existingMap[key]
-            updated[idx] = alreadyExists ? false : val
+            const alreadyExists = !!existingMap[getSlotKey(slot)]
+            const blocked = isSlotExclusiveBlocked(slot)
+            updated[idx] = alreadyExists || blocked ? false : val
         })
         setSelectedSlots(updated)
     }
 
     const handleSubmit = async () => {
         if (loading) return
-        const slotsToCreate = daySlots.filter((_, idx) => selectedSlots[idx])
+        const slotsToCreate = daySlots.filter(
+            (slot, idx) => selectedSlots[idx] && !isSlotExclusiveBlocked(slot)
+        )
         if (slotsToCreate.length === 0) {
             toast.error("Pilih setidaknya satu jadwal untuk dimasukkan")
             return
@@ -256,10 +274,14 @@ export function AutoFillScheduleModal({
                 <div className="bg-slate-50 p-4 rounded-[12px] border border-[var(--border-subtle)] space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                         <div>
-                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                            <label
+                                htmlFor="autofill-date"
+                                className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                            >
                                 Pilih Tanggal Mengajar
                             </label>
                             <input
+                                id="autofill-date"
                                 type="date"
                                 value={selectedDate}
                                 onChange={(e) => setSelectedDate(e.target.value)}
@@ -350,16 +372,17 @@ export function AutoFillScheduleModal({
 
                         <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                             {daySlots.map((slot, idx) => {
-                                const key = `${slot.kelas || kelas}-${slot.mapel.toLowerCase().trim()}`
-                                const alreadyExists = !!existingMap[key]
+                                const alreadyExists = !!existingMap[getSlotKey(slot)]
+                                const isBlockedExclusive = isSlotExclusiveBlocked(slot)
+                                const isDisabled = alreadyExists || isBlockedExclusive
                                 const isChecked = !!selectedSlots[idx]
 
                                 return (
                                     <label
                                         key={idx}
                                         className={`p-3 rounded-[10px] border flex items-center justify-between gap-3 transition-all ${
-                                            alreadyExists
-                                                ? "bg-slate-50 border-[var(--border-subtle)] opacity-60 cursor-not-allowed"
+                                            isDisabled
+                                                ? "bg-slate-50 border-[var(--border-subtle)] opacity-65 cursor-not-allowed"
                                                 : isChecked
                                                     ? "bg-[var(--brand-soft)]/50 border-[#b6d2e4] cursor-pointer"
                                                     : "bg-white border-[var(--border-subtle)] hover:bg-slate-50 cursor-pointer"
@@ -368,7 +391,7 @@ export function AutoFillScheduleModal({
                                         <div className="flex items-center gap-3 min-w-0">
                                             <input
                                                 type="checkbox"
-                                                disabled={alreadyExists}
+                                                disabled={isDisabled}
                                                 checked={isChecked}
                                                 onChange={(e) =>
                                                     setSelectedSlots({
@@ -376,7 +399,7 @@ export function AutoFillScheduleModal({
                                                         [idx]: e.target.checked,
                                                     })
                                                 }
-                                                className="w-4 h-4 rounded accent-[var(--brand-primary)] cursor-pointer shrink-0"
+                                                className="w-4 h-4 rounded accent-[var(--brand-primary)] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                                             />
                                             <div className="min-w-0">
                                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -401,7 +424,11 @@ export function AutoFillScheduleModal({
                                         </div>
 
                                         <div className="shrink-0">
-                                            {alreadyExists ? (
+                                            {isBlockedExclusive ? (
+                                                <StatusBadge tone="purple" size="xs">
+                                                    Khusus Guru Mapel
+                                                </StatusBadge>
+                                            ) : alreadyExists ? (
                                                 <StatusBadge tone="success" size="xs" dot>
                                                     Sudah Ada
                                                 </StatusBadge>

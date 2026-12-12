@@ -48,12 +48,14 @@ const ACTION_LABELS: Record<string, { label: string; tone: StatusTone }> = {
     EXPORT_BACKUP: { label: "Backup DB", tone: "brand" },
     IMPORT: { label: "Import", tone: "info" },
     IMPORT_SISWA: { label: "Import Siswa", tone: "info" },
+    IMPORT_BACKUP: { label: "Import Backup", tone: "brand" },
     RESET: { label: "Reset", tone: "danger" },
     RESET_ABSENSI: { label: "Reset Absensi", tone: "danger" },
     RESET_NILAI: { label: "Reset Nilai", tone: "danger" },
     RESET_JURNAL: { label: "Reset Jurnal", tone: "danger" },
+    CLEAR_LOGS: { label: "Bersihkan Log", tone: "danger" },
     BACKUP: { label: "Backup", tone: "brand" },
-    RESTORE_BACKUP: { label: "Restore DB", tone: "brand" },
+    RESTORE_BACKUP: { label: "Restore Backup", tone: "brand" },
     KENAIKAN_KELAS: { label: "Kenaikan Kelas", tone: "success" },
 }
 
@@ -66,7 +68,9 @@ const FILTER_OPTIONS = [
     { value: "IMPORT", label: "Import" },
     { value: "EXPORT", label: "Export" },
     { value: "BACKUP", label: "Backup DB" },
+    { value: "RESTORE_BACKUP", label: "Restore Backup" },
     { value: "RESET", label: "Reset Data" },
+    { value: "CLEAR_LOGS", label: "Bersihkan Log" },
     { value: "KENAIKAN_KELAS", label: "Kenaikan Kelas" },
 ]
 
@@ -98,6 +102,7 @@ export default function ActivityLogPage() {
     const [page, setPage] = useState(1)
     const [filterAction, setFilterAction] = useState("")
     const [searchQuery, setSearchQuery] = useState("")
+    const [debouncedSearch, setDebouncedSearch] = useState("")
     const [showClearMenu, setShowClearMenu] = useState(false)
     const [pendingClearDays, setPendingClearDays] = useState<number | null>(null)
     const [clearing, setClearing] = useState(false)
@@ -105,6 +110,20 @@ export default function ActivityLogPage() {
 
     const clearMenuRef = useRef<HTMLDivElement>(null)
     const fetchSeqRef = useRef(0)
+
+    // Debounce search query (350ms) and reset page to 1 when search changes
+    useEffect(() => {
+        const trimmed = searchQuery.trim()
+        const timer = window.setTimeout(() => {
+            setDebouncedSearch((prev) => {
+                if (prev !== trimmed) {
+                    setPage(1)
+                }
+                return trimmed
+            })
+        }, 350)
+        return () => window.clearTimeout(timer)
+    }, [searchQuery])
 
     useEffect(() => {
         if (sessionStatus === "loading") return
@@ -139,6 +158,7 @@ export default function ActivityLogPage() {
         try {
             const params = new URLSearchParams({ page: page.toString(), limit: "30" })
             if (filterAction) params.set("action", filterAction)
+            if (debouncedSearch) params.set("search", debouncedSearch)
 
             const res = await fetch(`/api/activity-log?${params}`, { cache: "no-store" })
             if (seq !== fetchSeqRef.current) return
@@ -158,7 +178,7 @@ export default function ActivityLogPage() {
                 setLoading(false)
             }
         }
-    }, [page, filterAction])
+    }, [page, filterAction, debouncedSearch])
 
     useEffect(() => {
         if (isAdmin) fetchLogs()
@@ -201,18 +221,6 @@ export default function ActivityLogPage() {
         return ACTION_LABELS[action] || { label: action, tone: "neutral" }
     }
 
-    const visibleLogs = logs.filter((log) => {
-        if (!searchQuery.trim()) return true
-        const q = searchQuery.toLowerCase().trim()
-        return (
-            log.user.name.toLowerCase().includes(q) ||
-            log.user.username.toLowerCase().includes(q) ||
-            log.action.toLowerCase().includes(q) ||
-            (log.details && log.details.toLowerCase().includes(q)) ||
-            (log.ipAddress && log.ipAddress.toLowerCase().includes(q))
-        )
-    })
-
     if (sessionStatus === "loading") {
         return (
             <div className="space-y-6">
@@ -240,7 +248,7 @@ export default function ActivityLogPage() {
 
     const safeTotalPages = Math.max(1, pagination?.totalPages ?? 1)
     const criticalCountOnPage = logs.filter((l) =>
-        l.action.startsWith("DELETE") || l.action.startsWith("RESET")
+        l.action.startsWith("DELETE") || l.action.startsWith("RESET") || l.action === "CLEAR_LOGS"
     ).length
 
     return (
@@ -312,20 +320,43 @@ export default function ActivityLogPage() {
                     <StatCard
                         label="Total Rekaman Audit"
                         value={pagination?.total ?? logs.length}
-                        hint={filterAction ? `Difilter: ${getActionDisplay(filterAction).label}` : "Seluruh aktivitas terekam"}
+                        hint={
+                            filterAction && debouncedSearch
+                                ? `Aksi: ${getActionDisplay(filterAction).label} • Cari: "${debouncedSearch}"`
+                                : filterAction
+                                    ? `Difilter: ${getActionDisplay(filterAction).label}`
+                                    : debouncedSearch
+                                        ? `Hasil pencarian "${debouncedSearch}"`
+                                        : "Seluruh aktivitas terekam"
+                        }
                         tone="brand"
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25z" />
+                            </svg>
+                        }
                     />
                     <StatCard
                         label="Halaman Aktif"
                         value={`${pagination?.page ?? page} / ${safeTotalPages}`}
                         hint={`${logs.length} entri pada halaman ini`}
                         tone="info"
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+                            </svg>
+                        }
                     />
                     <StatCard
                         label="Aksi Sensitif (Halaman Ini)"
                         value={criticalCountOnPage}
-                        hint="Hapus data & reset sistem"
+                        hint="Hapus data, reset & bersihkan log"
                         tone={criticalCountOnPage > 0 ? "danger" : "success"}
+                        icon={
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0-10.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.75c0 5.592 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.57-.598-3.75h-.152c-3.196 0-6.1-1.249-8.25-3.286zm0 13.036h.008v.008H12v-.008z" />
+                            </svg>
+                        }
                     />
                 </div>
             )}
@@ -345,7 +376,8 @@ export default function ActivityLogPage() {
                         </svg>
                         <input
                             type="text"
-                            placeholder="Filter cepat user, detail, atau IP di halaman ini..."
+                            aria-label="Cari log aktivitas di seluruh riwayat"
+                            placeholder="Cari detail aktivitas di seluruh riwayat..."
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             className="input-field pl-9 pr-8"
@@ -401,12 +433,12 @@ export default function ActivityLogPage() {
             {/* Scannable Audit Table */}
             {loading ? (
                 <TableSkeleton rows={8} cols={5} />
-            ) : visibleLogs.length === 0 ? (
+            ) : logs.length === 0 ? (
                 <div className="surface-card">
                     <EmptyState
-                        title={filterAction || searchQuery ? "Tidak ada log yang cocok" : "Belum ada log aktivitas"}
+                        title={filterAction || debouncedSearch ? "Tidak ada log yang cocok" : "Belum ada log aktivitas"}
                         description={
-                            filterAction || searchQuery
+                            filterAction || debouncedSearch
                                 ? "Coba pilih jenis aksi lain atau hapus kata kunci pencarian."
                                 : "Aktivitas pengguna akan tercatat secara otomatis saat sistem digunakan."
                         }
@@ -418,6 +450,7 @@ export default function ActivityLogPage() {
                                     onClick={() => {
                                         setFilterAction("")
                                         setSearchQuery("")
+                                        setDebouncedSearch("")
                                         setPage(1)
                                     }}
                                 >
@@ -441,7 +474,7 @@ export default function ActivityLogPage() {
                                 </tr>
                             </thead>
                             <tbody>
-                                {visibleLogs.map((log) => {
+                                {logs.map((log) => {
                                     const actionDisplay = getActionDisplay(log.action)
                                     return (
                                         <tr key={log.id}>

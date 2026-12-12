@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react"
 import { useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import toast from "react-hot-toast"
+import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 import {
     PageHeader,
     StatCard,
@@ -44,6 +45,7 @@ interface MapelItem {
     code: string
     name: string
     isCustom: boolean
+    kkm?: number | null
 }
 
 function normalizeSpecialAccounts(rawData: SpecialAccount[]): SpecialAccount[] {
@@ -82,8 +84,10 @@ function getRoleMeta(role: string): { label: string; tone: StatusTone } {
 
 export default function ManajemenAkunPage() {
     const { data: session, status: sessionStatus } = useSession()
+    const { settings: schoolSettings, refreshSettings } = useSchoolSettings()
     const router = useRouter()
     const isAdmin = session?.user?.role === "admin"
+    const globalKkm = schoolSettings.kkm || 70
 
     const [activeTab, setActiveTab] = useState<"wali" | "special" | "mapel">("wali")
     const [waliKelas, setWaliKelas] = useState<WaliKelasWithAccount[]>([])
@@ -287,6 +291,14 @@ export default function ManajemenAkunPage() {
 
     const handleSaveMapel = async () => {
         if (saving) return
+        for (const item of mapelList) {
+            if (item.kkm !== undefined && item.kkm !== null) {
+                if (!Number.isInteger(item.kkm) || item.kkm < 0 || item.kkm > 100) {
+                    toast.error(`KKM/KKTP untuk ${item.code} harus bilangan bulat 0–100`)
+                    return
+                }
+            }
+        }
         setSaving(true)
         try {
             const res = await fetch("/api/settings/mapel", {
@@ -295,7 +307,8 @@ export default function ManajemenAkunPage() {
                 body: JSON.stringify({ kelas: mapelKelas, mapelList }),
             })
             if (res.ok) {
-                toast.success(`Nama mapel Kelas ${mapelKelas} berhasil disimpan!`)
+                toast.success(`Nama & KKTP mapel Kelas ${mapelKelas} berhasil disimpan!`)
+                await refreshSettings()
             } else {
                 const err = await res.json().catch(() => null)
                 toast.error(err?.error || "Gagal menyimpan nama mapel")
@@ -426,8 +439,9 @@ export default function ManajemenAkunPage() {
 
                                 <div className="space-y-3">
                                     <div>
-                                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Nama Guru</label>
+                                        <label htmlFor={`wali-${w.kelas}-nama`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Nama Guru</label>
                                         <input
+                                            id={`wali-${w.kelas}-nama`}
                                             type="text"
                                             value={w.nama}
                                             onChange={(e) => updateWali(w.kelas, "nama", e.target.value)}
@@ -436,8 +450,9 @@ export default function ManajemenAkunPage() {
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">NIP</label>
+                                        <label htmlFor={`wali-${w.kelas}-nip`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">NIP</label>
                                         <input
+                                            id={`wali-${w.kelas}-nip`}
                                             type="text"
                                             value={w.nip}
                                             onChange={(e) => updateWali(w.kelas, "nip", e.target.value)}
@@ -447,8 +462,9 @@ export default function ManajemenAkunPage() {
                                     </div>
                                     <div className="grid grid-cols-2 gap-2.5">
                                         <div>
-                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Username</label>
+                                            <label htmlFor={`wali-${w.kelas}-username`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Username</label>
                                             <input
+                                                id={`wali-${w.kelas}-username`}
                                                 type="text"
                                                 value={w.username}
                                                 onChange={(e) => updateWali(w.kelas, "username", e.target.value)}
@@ -457,8 +473,9 @@ export default function ManajemenAkunPage() {
                                             />
                                         </div>
                                         <div>
-                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Password Baru</label>
+                                            <label htmlFor={`wali-${w.kelas}-password`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Password Baru</label>
                                             <input
+                                                id={`wali-${w.kelas}-password`}
                                                 type="password"
                                                 value={w.password || ""}
                                                 onChange={(e) => updateWali(w.kelas, "password", e.target.value)}
@@ -486,24 +503,44 @@ export default function ManajemenAkunPage() {
                             value={activeSpecialCount}
                             hint="Dapat masuk ke sistem"
                             tone="success"
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                </svg>
+                            }
                         />
                         <StatCard
                             label="Guru Mapel"
                             value={specialAccounts.filter((a) => a.role === "guru_mapel").length}
                             hint="PAI, PJOK, AKPK, dll."
                             tone="brand"
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M4.26 10.147a60.436 60.436 0 00-.491 6.347A48.627 48.627 0 0112 20.904a48.627 48.627 0 018.232-4.41 60.46 60.46 0 00-.491-6.347m-15.482 0a50.57 50.57 0 00-2.658-.813A59.905 59.905 0 0112 3.493a59.902 59.902 0 0110.399 5.84c-.896.248-1.783.52-2.658.814m-15.482 0A50.697 50.697 0 0112 13.489a50.702 50.702 0 017.74-3.342" />
+                                </svg>
+                            }
                         />
                         <StatCard
                             label="Staf / Lainnya"
                             value={specialAccounts.filter((a) => a.role === "guru").length}
                             hint="Tenaga kependidikan"
                             tone="info"
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+                                </svg>
+                            }
                         />
                         <StatCard
                             label="Akun Nonaktif"
                             value={inactiveSpecialCount}
                             hint="Riwayat absensi & audit aman"
                             tone={inactiveSpecialCount > 0 ? "danger" : "neutral"}
+                            icon={
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
+                                </svg>
+                            }
                         />
                     </div>
 
@@ -524,6 +561,7 @@ export default function ManajemenAkunPage() {
                         {specialAccounts.map((acc, index) => {
                             const roleMeta = getRoleMeta(acc.role)
                             const isInactive = acc.isActive === false
+                            const fieldPrefix = `special-${acc.id || acc._tempId || `${acc.role}-${index}`}`
                             return (
                                 <div
                                     key={acc.id || acc._tempId || `${acc.role}-${index}`}
@@ -571,8 +609,9 @@ export default function ManajemenAkunPage() {
 
                                     <div className="space-y-3">
                                         <div>
-                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Nama Lengkap</label>
+                                            <label htmlFor={`${fieldPrefix}-name`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Nama Lengkap</label>
                                             <input
+                                                id={`${fieldPrefix}-name`}
                                                 type="text"
                                                 value={acc.name}
                                                 onChange={(e) => updateSpecialAccount(index, "name", e.target.value)}
@@ -581,8 +620,9 @@ export default function ManajemenAkunPage() {
                                             />
                                         </div>
                                         <div>
-                                            <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">NIP / NUPTK</label>
+                                            <label htmlFor={`${fieldPrefix}-nip`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">NIP / NUPTK</label>
                                             <input
+                                                id={`${fieldPrefix}-nip`}
                                                 type="text"
                                                 value={acc.nip || ""}
                                                 onChange={(e) => updateSpecialAccount(index, "nip", e.target.value)}
@@ -592,8 +632,9 @@ export default function ManajemenAkunPage() {
                                         </div>
                                         {acc.role === "guru_mapel" && (
                                             <div>
-                                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Mapel Diampu</label>
+                                                <label htmlFor={`${fieldPrefix}-mapel`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Mapel Diampu</label>
                                                 <input
+                                                    id={`${fieldPrefix}-mapel`}
                                                     type="text"
                                                     value={acc.mapelDiampu || ""}
                                                     onChange={(e) => updateSpecialAccount(index, "mapelDiampu", e.target.value)}
@@ -604,8 +645,9 @@ export default function ManajemenAkunPage() {
                                         )}
                                         <div className="grid grid-cols-2 gap-2.5">
                                             <div>
-                                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Username</label>
+                                                <label htmlFor={`${fieldPrefix}-username`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Username</label>
                                                 <input
+                                                    id={`${fieldPrefix}-username`}
                                                     type="text"
                                                     value={acc.username}
                                                     onChange={(e) => updateSpecialAccount(index, "username", e.target.value)}
@@ -614,8 +656,9 @@ export default function ManajemenAkunPage() {
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Password</label>
+                                                <label htmlFor={`${fieldPrefix}-password`} className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">Password</label>
                                                 <input
+                                                    id={`${fieldPrefix}-password`}
                                                     type="password"
                                                     value={acc.password || ""}
                                                     onChange={(e) => updateSpecialAccount(index, "password", e.target.value)}
@@ -686,7 +729,7 @@ export default function ManajemenAkunPage() {
 
                     <SectionCard
                         title={`Daftar Mata Pelajaran Kelas ${mapelKelas}`}
-                        description="Sesuaikan label nama mata pelajaran yang tampil di Input Nilai, Rekap Nilai, dan Leger Rapor."
+                        description={`Sesuaikan label nama mata pelajaran dan KKTP/KKM khusus per mapel (kosongkan KKM untuk memakai default sekolah: ${globalKkm}).`}
                         footer={
                             <div className="flex justify-end">
                                 <Button variant="primary" loading={saving} onClick={handleSaveMapel}>
@@ -704,35 +747,76 @@ export default function ManajemenAkunPage() {
                                 {mapelList.map((m, i) => (
                                     <div
                                         key={m.code}
-                                        className="flex items-center gap-3 p-3.5 bg-slate-50/80 border border-[var(--border-subtle)] rounded-xl"
+                                        className="flex items-start gap-3 p-3.5 bg-slate-50/80 border border-[var(--border-subtle)] rounded-xl"
                                     >
-                                        <span className="w-8 h-8 rounded-lg bg-white border border-[var(--border-subtle)] flex items-center justify-center text-xs font-mono font-bold text-[var(--ink-muted)] tabular-nums shrink-0">
+                                        <span className="w-8 h-8 rounded-lg bg-white border border-[var(--border-subtle)] flex items-center justify-center text-xs font-mono font-bold text-[var(--ink-muted)] tabular-nums shrink-0 mt-0.5">
                                             {i + 1}
                                         </span>
                                         <div className="flex-1 min-w-0">
                                             <div className="flex items-center justify-between gap-2 mb-1">
-                                                <span className="text-[11px] font-mono font-semibold text-[var(--ink-muted)]">
+                                                <label
+                                                    htmlFor={`mapel-${mapelKelas}-${m.code}`}
+                                                    className="text-[11px] font-mono font-semibold text-[var(--ink-muted)] truncate"
+                                                >
                                                     {m.code}
-                                                </span>
-                                                {m.isCustom && (
-                                                    <StatusBadge tone="info" size="xs">
-                                                        Kustom
-                                                    </StatusBadge>
-                                                )}
+                                                </label>
+                                                <div className="flex items-center gap-1 shrink-0">
+                                                    {typeof m.kkm === "number" && (
+                                                        <StatusBadge tone="brand" size="xs">
+                                                            KKTP {m.kkm}
+                                                        </StatusBadge>
+                                                    )}
+                                                    {m.isCustom && (
+                                                        <StatusBadge tone="info" size="xs">
+                                                            Kustom
+                                                        </StatusBadge>
+                                                    )}
+                                                </div>
                                             </div>
-                                            <input
-                                                type="text"
-                                                value={m.name}
-                                                onChange={(e) => {
-                                                    const val = e.target.value
-                                                    setMapelList((prev) =>
-                                                        prev.map((item, idx) =>
-                                                            idx === i ? { ...item, name: val, isCustom: true } : item
+                                            <div className="flex items-center gap-2">
+                                                <input
+                                                    id={`mapel-${mapelKelas}-${m.code}`}
+                                                    type="text"
+                                                    value={m.name}
+                                                    onChange={(e) => {
+                                                        const val = e.target.value
+                                                        setMapelList((prev) =>
+                                                            prev.map((item, idx) =>
+                                                                idx === i ? { ...item, name: val, isCustom: true } : item
+                                                            )
                                                         )
-                                                    )
-                                                }}
-                                                className="input-field py-1.5 text-sm"
-                                            />
+                                                    }}
+                                                    className="input-field py-1.5 text-sm flex-1 min-w-0"
+                                                    placeholder="Nama tampilan mapel"
+                                                />
+                                                <div className="w-20 shrink-0">
+                                                    <input
+                                                        id={`mapel-kkm-${mapelKelas}-${m.code}`}
+                                                        type="number"
+                                                        min={0}
+                                                        max={100}
+                                                        aria-label={`KKM/KKTP ${m.code}`}
+                                                        title={`KKM / KKTP khusus (kosong = default ${globalKkm})`}
+                                                        placeholder={String(globalKkm)}
+                                                        value={m.kkm ?? ""}
+                                                        onChange={(e) => {
+                                                            const raw = e.target.value.trim()
+                                                            const nextKkm =
+                                                                raw === ""
+                                                                    ? null
+                                                                    : Math.max(0, Math.min(100, parseInt(raw, 10) || 0))
+                                                            setMapelList((prev) =>
+                                                                prev.map((item, idx) =>
+                                                                    idx === i
+                                                                        ? { ...item, kkm: nextKkm, isCustom: true }
+                                                                        : item
+                                                                )
+                                                            )
+                                                        }}
+                                                        className="input-field py-1.5 px-2 text-center font-mono tabular-nums text-xs"
+                                                    />
+                                                </div>
+                                            </div>
                                         </div>
                                     </div>
                                 ))}

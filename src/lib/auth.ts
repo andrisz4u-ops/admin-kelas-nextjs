@@ -2,7 +2,7 @@ import type { NextAuthOptions } from "next-auth"
 import CredentialsProvider from "next-auth/providers/credentials"
 import { prisma } from "./prisma"
 import bcrypt from "bcryptjs"
-import { rateLimit } from "./rateLimit"
+import { rateLimitDistributed } from "./rateLimit"
 
 export const authOptions: NextAuthOptions = {
     providers: [
@@ -32,7 +32,7 @@ export const authOptions: NextAuthOptions = {
                     }
                 }
 
-                const limiter = rateLimit(`login:${ip}:${credentials.username}`, { intervalMs: 60 * 1000, maxRequests: 10 })
+                const limiter = await rateLimitDistributed(`login:${ip}:${credentials.username}`, 10, 60 * 1000)
                 if (!limiter.success) {
                     throw new Error("Terlalu banyak percobaan login. Silakan coba lagi dalam 1 menit.")
                 }

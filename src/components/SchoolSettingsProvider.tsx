@@ -17,6 +17,9 @@ export interface SchoolSettingsData {
     tahunAjaran: string
     semesterAktif: number
     kkm: number
+    bobotFormatif: number
+    bobotSts: number
+    bobotSas: number
 }
 
 interface SchoolSettingsContextValue {
@@ -24,7 +27,9 @@ interface SchoolSettingsContextValue {
     loading: boolean
     refreshSettings: () => Promise<void>
     customMapelByKelas: Record<number, Record<string, string>>
+    customKkmByKelas: Record<number, Record<string, number>>
     getMapelDisplayName: (kelas: number, mapelCode: string) => string
+    getMapelKkm: (kelas: number, mapelCode: string) => number
 }
 
 const DEFAULT_SETTINGS: SchoolSettingsData = {
@@ -41,6 +46,9 @@ const DEFAULT_SETTINGS: SchoolSettingsData = {
     tahunAjaran: getDefaultAcademicYear(),
     semesterAktif: 1,
     kkm: 70,
+    bobotFormatif: 60,
+    bobotSts: 20,
+    bobotSas: 20,
 }
 
 const SchoolSettingsContext = createContext<SchoolSettingsContextValue>({
@@ -48,12 +56,15 @@ const SchoolSettingsContext = createContext<SchoolSettingsContextValue>({
     loading: true,
     refreshSettings: async () => {},
     customMapelByKelas: {},
+    customKkmByKelas: {},
     getMapelDisplayName: (_kelas: number, mapelCode: string) => mapelCode,
+    getMapelKkm: () => DEFAULT_SETTINGS.kkm,
 })
 
 export function SchoolSettingsProvider({ children }: { children: React.ReactNode }) {
     const [settings, setSettings] = useState<SchoolSettingsData>(DEFAULT_SETTINGS)
     const [customMapelByKelas, setCustomMapelByKelas] = useState<Record<number, Record<string, string>>>({})
+    const [customKkmByKelas, setCustomKkmByKelas] = useState<Record<number, Record<string, number>>>({})
     const [loading, setLoading] = useState(true)
 
     const refreshSettings = useCallback(async () => {
@@ -78,24 +89,33 @@ export function SchoolSettingsProvider({ children }: { children: React.ReactNode
                     tahunAjaran: data.tahunAjaran || getDefaultAcademicYear(),
                     semesterAktif: Number(data.semesterAktif) || 1,
                     kkm: Number(data.kkm) || DEFAULT_SETTINGS.kkm,
+                    bobotFormatif: typeof data.bobotFormatif === "number" ? data.bobotFormatif : DEFAULT_SETTINGS.bobotFormatif,
+                    bobotSts: typeof data.bobotSts === "number" ? data.bobotSts : DEFAULT_SETTINGS.bobotSts,
+                    bobotSas: typeof data.bobotSas === "number" ? data.bobotSas : DEFAULT_SETTINGS.bobotSas,
                 })
             }
             if (mapelRes && mapelRes.ok) {
                 const mapelData = await mapelRes.json()
                 if (mapelData && typeof mapelData === "object") {
                     const nextMap: Record<number, Record<string, string>> = {}
+                    const nextKkm: Record<number, Record<string, number>> = {}
                     for (const [kStr, list] of Object.entries(mapelData)) {
                         const k = Number(kStr)
                         if (!Number.isNaN(k) && Array.isArray(list)) {
                             nextMap[k] = {}
-                            for (const item of list as Array<{ code?: string; name?: string }>) {
+                            nextKkm[k] = {}
+                            for (const item of list as Array<{ code?: string; name?: string; kkm?: number | null }>) {
                                 if (item?.code && item?.name) {
                                     nextMap[k][item.code] = item.name
+                                }
+                                if (item?.code && typeof item.kkm === "number" && Number.isFinite(item.kkm)) {
+                                    nextKkm[k][item.code] = item.kkm
                                 }
                             }
                         }
                     }
                     setCustomMapelByKelas(nextMap)
+                    setCustomKkmByKelas(nextKkm)
                 }
             }
         } catch {
@@ -112,13 +132,21 @@ export function SchoolSettingsProvider({ children }: { children: React.ReactNode
         [customMapelByKelas]
     )
 
+    const getMapelKkm = useCallback(
+        (kelas: number, mapelCode: string) => {
+            const override = customKkmByKelas[kelas]?.[mapelCode]
+            return typeof override === "number" ? override : settings.kkm
+        },
+        [customKkmByKelas, settings.kkm]
+    )
+
     useEffect(() => {
         refreshSettings()
     }, [refreshSettings])
 
     return (
         <SchoolSettingsContext.Provider
-            value={{ settings, loading, refreshSettings, customMapelByKelas, getMapelDisplayName }}
+            value={{ settings, loading, refreshSettings, customMapelByKelas, customKkmByKelas, getMapelDisplayName, getMapelKkm }}
         >
             {children}
         </SchoolSettingsContext.Provider>

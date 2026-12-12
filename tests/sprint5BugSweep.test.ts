@@ -218,7 +218,9 @@ describe("Sprint 5 Regression Suite: Bug Sweep & Hardening", () => {
         expect((await getActivityLog(reqBackup)).status).toBe(200)
         expect(mockPrisma.activityLog.findMany).toHaveBeenCalledWith(
             expect.objectContaining({
-                where: expect.objectContaining({ action: { in: ["BACKUP", "EXPORT_BACKUP"] } }),
+                where: expect.objectContaining({
+                    action: { in: ["BACKUP", "EXPORT_BACKUP", "IMPORT_BACKUP", "RESTORE_BACKUP"] },
+                }),
             })
         )
     })

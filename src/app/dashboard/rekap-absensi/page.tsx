@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
-import { RekapSiswa, RekapMeta } from "@/components/rekap-absensi/types"
+import { RekapSiswa, RekapMeta, MONTH_NAMES } from "@/components/rekap-absensi/types"
 import { exportRekapToExcel } from "@/components/rekap-absensi/exportExcel"
 import { RekapFilterBar } from "@/components/rekap-absensi/RekapFilterBar"
 import { RekapTable } from "@/components/rekap-absensi/RekapTable"
@@ -38,7 +38,29 @@ export default function RekapAbsensiPage() {
     const [year, setYear] = useState(wibNow.year)
     const [tahunAjaran, setTahunAjaran] = useState(schoolSettings.tahunAjaran || "2026/2027")
     const [semester, setSemester] = useState(1)
+    const [waliInfo, setWaliInfo] = useState<{ nama: string; nip: string } | null>(null)
     const initializedSettingsRef = useRef(false)
+
+    // In monthly mode, derive matching academic year from (month, year):
+    // July (6) – Dec (11) -> year/(year+1), Jan (0) – June (5) -> (year-1)/year
+    const effectiveTahunAjaran = useMemo(() => {
+        if (type === "month") {
+            return month >= 6 ? `${year}/${year + 1}` : `${year - 1}/${year}`
+        }
+        return tahunAjaran
+    }, [type, month, year, tahunAjaran])
+
+    useEffect(() => {
+        fetch("/api/settings/wali-kelas")
+            .then((res) => (res.ok ? res.json() : []))
+            .then((list: Array<{ kelas: number; nama: string; nip: string }>) => {
+                if (Array.isArray(list)) {
+                    const found = list.find((w) => w.kelas === kelas)
+                    setWaliInfo(found ? { nama: found.nama, nip: found.nip } : null)
+                }
+            })
+            .catch(() => {})
+    }, [kelas])
 
     useEffect(() => {
         if (initializedSettingsRef.current) return
@@ -77,7 +99,7 @@ export default function RekapAbsensiPage() {
                     month: month.toString(),
                     year: year.toString(),
                     semester: semester.toString(),
-                    tahunAjaran,
+                    tahunAjaran: effectiveTahunAjaran,
                 })
                 const res = await fetch(`/api/rekap/absensi?${params}`, {
                     cache: "no-store",
@@ -102,7 +124,7 @@ export default function RekapAbsensiPage() {
                 if (!signal?.aborted) setLoading(false)
             }
         },
-        [kelas, type, month, year, semester, tahunAjaran]
+        [kelas, type, month, year, semester, effectiveTahunAjaran]
     )
 
     useEffect(() => {
@@ -120,8 +142,33 @@ export default function RekapAbsensiPage() {
             year,
             semester,
             kelas,
+            schoolInfo: {
+                namaSekolah: schoolSettings.namaSekolah,
+                alamatSekolah: schoolSettings.alamatSekolah,
+                kabupaten: schoolSettings.kabupaten,
+                kepalaSekolah: schoolSettings.kepalaSekolah,
+                nipKepalaSekolah: schoolSettings.nipKepsek,
+                waliKelasNama: waliInfo?.nama,
+                waliKelasNip: waliInfo?.nip,
+            },
         })
     }
+
+    const handlePrint = () => {
+        window.print()
+    }
+
+    const periodLabel =
+        type === "month"
+            ? `${MONTH_NAMES[month]} ${year}`
+            : `Semester ${semester} Tahun Ajaran ${effectiveTahunAjaran}`
+
+    const todayPrintDate = new Date().toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        timeZone: "Asia/Jakarta",
+    })
 
     const atRiskStudents = useMemo(
         () =>
@@ -132,42 +179,62 @@ export default function RekapAbsensiPage() {
     )
 
     const avgAttendance = useMemo(() => {
-        if (recap.length === 0) return 0
-        const total = recap.reduce((sum, s) => sum + s.percentage, 0)
-        return Math.round((total / recap.length) * 10) / 10
+        const recorded = recap.filter((s) => s.totalRecorded > 0)
+        if (recorded.length === 0) return null
+        const total = recorded.reduce((sum, s) => sum + s.percentage, 0)
+        return Math.round((total / recorded.length) * 10) / 10
     }, [recap])
 
     return (
         <div className="space-y-6">
-            <PageHeader
-                eyebrow="Laporan Presensi"
-                title={`Rekapitulasi Kehadiran Kelas ${kelas}`}
-                description={`Berdasarkan Kalender Pendidikan Kab. ${schoolSettings.kabupaten || "Purwakarta"} • Tahun Ajaran ${tahunAjaran}`}
-                actions={
-                    <RekapFilterBar
-                        kelas={kelas}
-                        setKelas={setKelas}
-                        canSelectKelas={canSelectKelas}
-                        type={type}
-                        setType={setType}
-                        month={month}
-                        setMonth={setMonth}
-                        year={year}
-                        setYear={setYear}
-                        semester={semester}
-                        setSemester={setSemester}
-                        tahunAjaran={tahunAjaran}
-                        setTahunAjaran={setTahunAjaran}
-                        onExport={handleExport}
-                    />
-                }
-            />
+            {/* Print-Only Formal School Header */}
+            <div className="hidden print:block text-center border-b-2 border-slate-900 pb-3 mb-4">
+                <h1 className="text-base font-bold uppercase tracking-wide text-slate-900">
+                    {schoolSettings.namaSekolah}
+                </h1>
+                {schoolSettings.alamatSekolah && (
+                    <p className="text-xs text-slate-700">{schoolSettings.alamatSekolah}</p>
+                )}
+                <h2 className="text-sm font-bold uppercase mt-2 text-slate-900">
+                    Rekapitulasi Kehadiran Siswa Kelas {kelas}
+                </h2>
+                <p className="text-xs text-slate-700 mt-0.5">
+                    Periode: {periodLabel} • Tahun Ajaran {effectiveTahunAjaran}
+                </p>
+            </div>
+
+            <div className="no-print">
+                <PageHeader
+                    eyebrow="Laporan Presensi"
+                    title={`Rekapitulasi Kehadiran Kelas ${kelas}`}
+                    description={`Berdasarkan Kalender Pendidikan Kab. ${schoolSettings.kabupaten || "Purwakarta"} • Tahun Ajaran ${effectiveTahunAjaran}`}
+                    actions={
+                        <RekapFilterBar
+                            kelas={kelas}
+                            setKelas={setKelas}
+                            canSelectKelas={canSelectKelas}
+                            type={type}
+                            setType={setType}
+                            month={month}
+                            setMonth={setMonth}
+                            year={year}
+                            setYear={setYear}
+                            semester={semester}
+                            setSemester={setSemester}
+                            tahunAjaran={effectiveTahunAjaran}
+                            setTahunAjaran={setTahunAjaran}
+                            onExport={handleExport}
+                            onPrint={handlePrint}
+                        />
+                    }
+                />
+            </div>
 
             {/* KPI Summary */}
             {loading ? (
                 <StatCardSkeleton count={4} />
             ) : (
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 no-print">
                     <StatCard
                         label="Total Siswa"
                         value={recap.length}
@@ -181,9 +248,17 @@ export default function RekapAbsensiPage() {
                     />
                     <StatCard
                         label="Rata-rata Kehadiran"
-                        value={`${avgAttendance}%`}
-                        hint="Target minimal 80%"
-                        tone={avgAttendance >= 90 ? "success" : avgAttendance >= 80 ? "warning" : "danger"}
+                        value={avgAttendance !== null ? `${avgAttendance}%` : "-"}
+                        hint={avgAttendance !== null ? "Target minimal 80%" : "Belum ada catatan kehadiran"}
+                        tone={
+                            avgAttendance === null
+                                ? "neutral"
+                                : avgAttendance >= 90
+                                    ? "success"
+                                    : avgAttendance >= 80
+                                        ? "warning"
+                                        : "danger"
+                        }
                         icon={
                             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
@@ -216,11 +291,15 @@ export default function RekapAbsensiPage() {
             )}
 
             {/* Period Info Card */}
-            {meta && <RekapInfoCard meta={meta} />}
+            {meta && (
+                <div className="no-print">
+                    <RekapInfoCard meta={meta} />
+                </div>
+            )}
 
             {/* Early Warning Kehadiran + Tombol WhatsApp Orang Tua */}
             {!loading && atRiskStudents.length > 0 && (
-                <section className="rounded-[14px] border border-rose-200 bg-rose-50/60 p-4 sm:p-5 space-y-3.5 shadow-[var(--shadow-card)]">
+                <section className="no-print rounded-[14px] border border-rose-200 bg-rose-50/60 p-4 sm:p-5 space-y-3.5 shadow-[var(--shadow-card)]">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex items-start gap-3">
                             <div className="w-9 h-9 rounded-[10px] bg-rose-100 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
@@ -296,6 +375,30 @@ export default function RekapAbsensiPage() {
 
             {/* Table */}
             <RekapTable recap={recap} loading={loading} />
+
+            {/* Print-Only Signature Block */}
+            <div className="hidden print:grid grid-cols-2 gap-12 mt-8 pt-4 text-xs text-slate-900 break-inside-avoid">
+                <div className="text-center">
+                    <p>Mengetahui,</p>
+                    <p>Kepala Sekolah</p>
+                    <div className="h-16" />
+                    <p className="font-bold underline">
+                        {schoolSettings.kepalaSekolah || "........................................"}
+                    </p>
+                    <p>NIP. {schoolSettings.nipKepsek || "-"}</p>
+                </div>
+                <div className="text-center">
+                    <p>
+                        {schoolSettings.kabupaten || "Purwakarta"}, {todayPrintDate}
+                    </p>
+                    <p>Wali Kelas {kelas}</p>
+                    <div className="h-16" />
+                    <p className="font-bold underline">
+                        {waliInfo?.nama || "........................................"}
+                    </p>
+                    <p>NIP. {waliInfo?.nip || "-"}</p>
+                </div>
+            </div>
         </div>
     )
 }

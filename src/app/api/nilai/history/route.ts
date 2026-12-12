@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { nilaiService } from "@/services/nilaiService"
-import { hasActiveSession } from "@/lib/security"
+import { canTeachMapel, hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -38,15 +38,33 @@ export async function GET(request: NextRequest) {
             kelas = session.user.kelas
         }
 
+        // Guru mapel hanya dapat melihat riwayat nilai untuk mata pelajaran yang diampunya
+        if (session.user.role === "guru_mapel") {
+            if (mapel && !canTeachMapel(session.user.mapelDiampu, mapel)) {
+                return NextResponse.json(
+                    { error: `Akses ditolak: Anda tidak berhak melihat riwayat nilai mata pelajaran '${mapel}'.` },
+                    { status: 403 }
+                )
+            }
+            if (!session.user.mapelDiampu || !session.user.mapelDiampu.trim()) {
+                return NextResponse.json([])
+            }
+        }
+
         const logs = await nilaiService.getAuditLogs({
             siswaId,
             kelas,
             tahunAjaran,
             mapel,
-            limit,
+            limit: session.user.role === "guru_mapel" && !mapel ? Math.min(200, limit * 3) : limit,
         })
 
-        return NextResponse.json(logs)
+        const filteredLogs =
+            session.user.role === "guru_mapel"
+                ? logs.filter((l) => canTeachMapel(session.user.mapelDiampu, l.mapel)).slice(0, limit)
+                : logs
+
+        return NextResponse.json(filteredLogs)
     } catch (error) {
         console.error("Error fetching nilai audit logs:", error)
         return NextResponse.json({ error: "Gagal memuat log audit nilai" }, { status: 500 })

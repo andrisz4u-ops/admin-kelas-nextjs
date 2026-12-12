@@ -300,9 +300,12 @@ describe("Logic Audit Regression Suite (P0 & P1 Fixes)", () => {
             expect(res.status).toBe(200)
             const body = await res.json()
 
+            // Sprint 7: students below KKM (Cici=82 < 85) are excluded from topStudents to avoid overlap with bottomStudents
             expect(body.topStudents.map((s: { nama: string; rank: number }) => [s.nama, s.rank])).toEqual([
                 ["Ani", 1],
                 ["Budi", 1],
+            ])
+            expect(body.bottomStudents.map((s: { nama: string; rank: number }) => [s.nama, s.rank])).toEqual([
                 ["Cici", 3],
             ])
             expect(body.studentDetail.rank).toBe(3)

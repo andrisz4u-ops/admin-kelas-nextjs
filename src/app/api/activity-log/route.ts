@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { hasActiveSession } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 // GET activity logs
 export async function GET(request: NextRequest) {
@@ -35,13 +36,18 @@ export async function GET(request: NextRequest) {
             } else if (action === "EXPORT") {
                 where.action = { startsWith: "EXPORT" }
             } else if (action === "BACKUP") {
-                where.action = { in: ["BACKUP", "EXPORT_BACKUP"] }
+                where.action = { in: ["BACKUP", "EXPORT_BACKUP", "IMPORT_BACKUP", "RESTORE_BACKUP"] }
             } else {
                 where.action = action
             }
         }
         if (search) {
-            where.details = { contains: search, mode: "insensitive" }
+            where.OR = [
+                { details: { contains: search, mode: "insensitive" } },
+                { ipAddress: { contains: search, mode: "insensitive" } },
+                { user: { name: { contains: search, mode: "insensitive" } } },
+                { user: { username: { contains: search, mode: "insensitive" } } },
+            ]
         }
 
         const [logs, total] = await Promise.all([
@@ -140,6 +146,14 @@ export async function DELETE(request: NextRequest) {
                     lt: cutoffDate
                 }
             }
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "CLEAR_LOGS",
+            details: `Membersihkan ${deleted.count} log aktivitas yang lebih lama dari ${daysOld} hari`,
+            metadata: { daysOld, deletedCount: deleted.count },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json({

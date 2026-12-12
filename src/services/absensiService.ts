@@ -94,32 +94,28 @@ export const absensiService = {
         // Sinkronisasi otomatis ke Jurnal untuk setiap tanggal yang disimpan
         if (distinctDates.size > 0 && targetKelas) {
             try {
-                const allActiveStudents = await prisma.siswa.count({
-                    where: { kelas: targetKelas, status: "aktif" },
-                })
-
                 for (const targetDateNormalized of distinctDates.values()) {
-                    const absentList = await prisma.absensi.findMany({
+                    const attendanceList = await prisma.absensi.findMany({
                         where: {
                             kelas: targetKelas,
                             tanggal: targetDateNormalized,
-                            siswa: { status: { not: "nonaktif" } },
+                            siswa: { status: "aktif" },
                         },
                         include: {
                             siswa: { select: { nama: true } },
                         },
                     })
 
-                    const sNames = absentList.filter((a) => a.status === "S").map((a) => a.siswa.nama)
-                    const iNames = absentList.filter((a) => a.status === "I").map((a) => a.siswa.nama)
-                    const aNames = absentList.filter((a) => a.status === "A").map((a) => a.siswa.nama)
+                    const hCount = attendanceList.filter((a) => a.status === "H").length
+                    const sNames = attendanceList.filter((a) => a.status === "S").map((a) => a.siswa.nama)
+                    const iNames = attendanceList.filter((a) => a.status === "I").map((a) => a.siswa.nama)
+                    const aNames = attendanceList.filter((a) => a.status === "A").map((a) => a.siswa.nama)
 
                     const s = sNames.length
                     const i = iNames.length
                     const a = aNames.length
                     const tdkHadir = s + i + a
-                    const baseTotal = allActiveStudents > 0 ? allActiveStudents : absentList.length
-                    const jmlHadir = Math.max(0, baseTotal - tdkHadir)
+                    const jmlHadir = hCount
 
                     const notes = []
                     if (s > 0) notes.push(`Sakit: ${sNames.join(", ")}`)
@@ -378,6 +374,7 @@ export const absensiService = {
                 totalSchoolDays,
                 holidaysInPeriod,
                 recordedDaysCount: recordedDates.size,
+                hasRecordedAttendance: recordedDates.size > 0,
                 recordedDates: Array.from(recordedDates).sort(),
             },
         }

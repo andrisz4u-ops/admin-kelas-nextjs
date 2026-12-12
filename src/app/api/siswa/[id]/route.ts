@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { siswaService } from "@/services/siswaService"
 import { hasActiveSession, isPrismaErrorCode } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = 'force-dynamic'
 
@@ -32,6 +33,15 @@ export async function GET(
             )
         }
 
+        // Strip PII (alamat, namaOrtu, noHp) untuk guru_mapel
+        if (session.user.role === "guru_mapel") {
+            const { alamat: _alamat, namaOrtu: _namaOrtu, noHp: _noHp, ...safeSiswa } = siswa
+            void _alamat
+            void _namaOrtu
+            void _noHp
+            return NextResponse.json(safeSiswa)
+        }
+
         return NextResponse.json(siswa)
     } catch (error) {
         console.error("Error fetching siswa:", error)
@@ -59,6 +69,14 @@ export async function PUT(
             session.user.role,
             session.user.kelas
         )
+
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Memperbarui data siswa: ${siswa.nama} (NIS: ${siswa.nis}, Kelas ${siswa.kelas})`,
+            metadata: { siswaId: siswa.id, nis: siswa.nis, kelas: siswa.kelas, status: siswa.status },
+            ipAddress: extractRequestIp(request.headers),
+        })
 
         return NextResponse.json(siswa)
     } catch (error: unknown) {
@@ -93,7 +111,15 @@ export async function DELETE(
         }
 
         const { id } = await params
-        await siswaService.deleteSiswa(id)
+        const deletedSiswa = await siswaService.deleteSiswa(id)
+
+        await logActivity({
+            userId: session.user.id,
+            action: "DELETE",
+            details: `Menghapus siswa: ${deletedSiswa?.nama || id} (NIS: ${deletedSiswa?.nis || "-"})`,
+            metadata: { siswaId: id, nis: deletedSiswa?.nis, kelas: deletedSiswa?.kelas },
+            ipAddress: extractRequestIp(request.headers),
+        })
 
         return NextResponse.json({ message: "Siswa berhasil dihapus" })
     } catch (error) {

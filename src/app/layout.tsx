@@ -15,8 +15,10 @@ const jakarta = localFont({
 });
 
 const ibmPlex = localFont({
-  src: "./fonts/ibm-plex-sans-latin.woff2",
-  weight: "400 700",
+  src: [
+    { path: "./fonts/ibm-plex-sans-latin.woff2", weight: "400 700", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-latin-italic.woff2", weight: "400 700", style: "italic" },
+  ],
   variable: "--font-ibm-plex",
   display: "swap",
 });

@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { nilaiService } from "@/services/nilaiService"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
-import { checkAcademicWriteAccess, hasActiveSession } from "@/lib/security"
+import { canTeachMapel, checkAcademicWriteAccess, hasActiveSession } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 
@@ -39,6 +39,13 @@ export async function GET(request: NextRequest) {
 
         if (!mapel || !jenisNilai) {
             return NextResponse.json({ error: "Mapel and jenisNilai required" }, { status: 400 })
+        }
+
+        if (session.user.role === "guru_mapel" && !canTeachMapel(session.user.mapelDiampu, mapel)) {
+            return NextResponse.json(
+                { error: `Akses ditolak: Anda tidak berhak melihat nilai mata pelajaran '${mapel}'.` },
+                { status: 403 }
+            )
         }
 
         const nilai = await nilaiService.getNilai({

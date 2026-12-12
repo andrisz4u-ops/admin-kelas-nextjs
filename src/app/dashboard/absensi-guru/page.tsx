@@ -5,12 +5,14 @@ import { useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import toast from "react-hot-toast"
 import { getWIBDateString, getWIBMonthString } from "@/lib/dateUtils"
+import { useUnsavedChanges } from "@/lib/useUnsavedChanges"
 import {
     PageHeader,
     StatCard,
     StatusBadge,
     Button,
     Modal,
+    ConfirmDialog,
     EmptyState,
     TableSkeleton,
     StatCardSkeleton,
@@ -85,6 +87,8 @@ export default function AbsensiGuruPage() {
     const [attendance, setAttendance] = useState<TeacherAttendance[]>([])
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
+    const [isDirty, setIsDirty] = useState(false)
+    const [pendingTanggal, setPendingTanggal] = useState<string | null>(null)
     const [exportingDaily, setExportingDaily] = useState(false)
     const [exportingMonthly, setExportingMonthly] = useState(false)
     const [activeSignature, setActiveSignature] = useState<{
@@ -95,6 +99,8 @@ export default function AbsensiGuruPage() {
     } | null>(null)
 
     const fetchSeqRef = useRef(0)
+
+    useUnsavedChanges(isDirty && !isReadOnly)
 
     useEffect(() => {
         if (sessionStatus === "loading") return
@@ -145,6 +151,7 @@ export default function AbsensiGuruPage() {
             } else {
                 setAttendance([])
             }
+            setIsDirty(false)
         } catch {
             if (seq === fetchSeqRef.current) {
                 toast.error("Gagal memuat data absensi guru")
@@ -162,6 +169,7 @@ export default function AbsensiGuruPage() {
 
     const updateAttendance = (userId: string, field: keyof TeacherAttendance, value: string) => {
         if (isReadOnly) return
+        setIsDirty(true)
         setAttendance((prev) => {
             const existing = prev.find((a) => a.userId === userId)
             if (existing) {
@@ -186,6 +194,7 @@ export default function AbsensiGuruPage() {
 
     const handleMarkAllHadir = () => {
         if (isReadOnly || teachers.length === 0) return
+        setIsDirty(true)
         setAttendance((prev) => {
             const byId = new Map(prev.map((item) => [item.userId, item]))
             return teachers.map((t) => {
@@ -222,6 +231,7 @@ export default function AbsensiGuruPage() {
                 body: JSON.stringify({ tanggal, attendance }),
             })
             if (res.ok) {
+                setIsDirty(false)
                 toast.success("Absensi guru berhasil disimpan!")
             } else {
                 const err = await res.json().catch(() => null)
@@ -292,6 +302,15 @@ export default function AbsensiGuruPage() {
         } finally {
             setExportingMonthly(false)
         }
+    }
+
+    const handleTanggalChange = (nextDate: string) => {
+        if (!nextDate || nextDate === tanggal) return
+        if (isDirty && !isReadOnly) {
+            setPendingTanggal(nextDate)
+            return
+        }
+        setTanggal(nextDate)
     }
 
     const getAttendanceForTeacher = (userId: string): TeacherAttendance | undefined => {
@@ -421,13 +440,14 @@ export default function AbsensiGuruPage() {
             <div className="surface-card p-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="flex flex-wrap items-center gap-3">
-                        <div className="flex items-center gap-2 p-1.5 bg-slate-50 border border-[var(--border-subtle)] rounded-xl">
+                        <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-50 border border-[var(--border-subtle)] rounded-xl">
                             <span className="text-xs font-semibold text-[var(--ink-muted)] pl-2">Tanggal:</span>
                             <input
                                 type="date"
+                                aria-label="Pilih tanggal absensi guru"
                                 value={tanggal}
-                                onChange={(e) => setTanggal(e.target.value)}
-                                className="h-8 px-2 bg-white border border-[var(--border-strong)] rounded-lg text-sm font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--brand-primary)] cursor-pointer"
+                                onChange={(e) => handleTanggalChange(e.target.value)}
+                                className="h-[38px] px-2.5 bg-white border border-[var(--border-strong)] rounded-lg text-sm font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--brand-primary)] cursor-pointer"
                             />
                             <Button
                                 variant="primary"
@@ -435,18 +455,20 @@ export default function AbsensiGuruPage() {
                                 loading={exportingDaily}
                                 onClick={handleExportDaily}
                                 title="Download Laporan Harian Excel"
+                                className="h-[38px]"
                             >
                                 Export Harian
                             </Button>
                         </div>
 
-                        <div className="flex items-center gap-2 p-1.5 bg-slate-50 border border-[var(--border-subtle)] rounded-xl">
+                        <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-50 border border-[var(--border-subtle)] rounded-xl">
                             <span className="text-xs font-semibold text-[var(--ink-muted)] pl-2">Rekap Bulan:</span>
                             <input
                                 type="month"
+                                aria-label="Pilih bulan rekap absensi guru"
                                 value={bulan}
                                 onChange={(e) => setBulan(e.target.value)}
-                                className="h-8 px-2 bg-white border border-[var(--border-strong)] rounded-lg text-sm font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--brand-primary)] cursor-pointer"
+                                className="h-[38px] px-2.5 bg-white border border-[var(--border-strong)] rounded-lg text-sm font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--brand-primary)] cursor-pointer"
                             />
                             <Button
                                 variant="success"
@@ -454,6 +476,7 @@ export default function AbsensiGuruPage() {
                                 loading={exportingMonthly}
                                 onClick={handleExportMonthly}
                                 title="Download Rekap Bulanan Excel"
+                                className="h-[38px]"
                             >
                                 Export Bulanan
                             </Button>
@@ -487,7 +510,7 @@ export default function AbsensiGuruPage() {
                             <thead>
                                 <tr>
                                     <th className="w-12 text-center">No</th>
-                                    <th className="min-w-[180px]">Nama Guru / Staf</th>
+                                    <th className="sticky left-0 z-20 bg-slate-50 min-w-[180px]">Nama Guru / Staf</th>
                                     <th className="text-center w-36">Status</th>
                                     <th className="text-center w-32">Waktu Datang</th>
                                     <th className="text-center w-36">TTD Datang</th>
@@ -505,7 +528,7 @@ export default function AbsensiGuruPage() {
                                     return (
                                         <tr key={teacher.id}>
                                             <td className="text-center text-[var(--ink-muted)] tabular-nums">{idx + 1}</td>
-                                            <td>
+                                            <td className="sticky left-0 z-[5] bg-white">
                                                 <div className="font-semibold text-[var(--ink-primary)]">{teacher.name}</div>
                                                 <div className="mt-1">
                                                     <StatusBadge tone={roleMeta.tone} size="xs">
@@ -675,9 +698,28 @@ export default function AbsensiGuruPage() {
                 title={`Tanda Tangan ${activeSignature?.type === "datang" ? "Datang" : "Pulang"}`}
                 subtitle={activeSignature?.userName || ""}
             />
+
+            <ConfirmDialog
+                open={pendingTanggal !== null}
+                title="Perubahan Belum Disimpan"
+                message={`Anda memiliki perubahan absensi guru untuk tanggal ${tanggal} yang belum disimpan.\n\nTetap pindah ke tanggal ${pendingTanggal || ""} dan buang perubahan?`}
+                confirmLabel="Buang & Pindah Tanggal"
+                variant="warning"
+                onConfirm={() => {
+                    if (pendingTanggal) {
+                        setIsDirty(false)
+                        setTanggal(pendingTanggal)
+                    }
+                    setPendingTanggal(null)
+                }}
+                onCancel={() => setPendingTanggal(null)}
+            />
         </div>
     )
 }
+
+const SIG_LOGICAL_WIDTH = 640
+const SIG_LOGICAL_HEIGHT = 260
 
 function SignatureModal({
     isOpen,
@@ -700,24 +742,47 @@ function SignatureModal({
 }) {
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const isDrawingRef = useRef(false)
+    const dprRef = useRef(1)
+    const historyRef = useRef<ImageData[]>([])
     const [hasDrawn, setHasDrawn] = useState(false)
+    const [canUndo, setCanUndo] = useState(false)
+
+    const applyStrokeStyle = useCallback((ctx: CanvasRenderingContext2D, dpr: number) => {
+        ctx.strokeStyle = "#0f172a"
+        ctx.lineWidth = 3 * dpr
+        ctx.lineCap = "round"
+        ctx.lineJoin = "round"
+    }, [])
 
     const initCanvas = useCallback(() => {
         const canvas = canvasRef.current
         if (!canvas) return
+        const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1)
+        dprRef.current = dpr
+        canvas.width = SIG_LOGICAL_WIDTH * dpr
+        canvas.height = SIG_LOGICAL_HEIGHT * dpr
         const ctx = canvas.getContext("2d")
         if (!ctx) return
         ctx.fillStyle = "#ffffff"
         ctx.fillRect(0, 0, canvas.width, canvas.height)
-        ctx.strokeStyle = "#0f172a"
-        ctx.lineWidth = 3
-        ctx.lineCap = "round"
-        ctx.lineJoin = "round"
+        applyStrokeStyle(ctx, dpr)
+    }, [applyStrokeStyle])
+
+    const pushHistorySnapshot = useCallback(() => {
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext("2d")
+        if (!ctx) return
+        const snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        historyRef.current = [...historyRef.current.slice(-24), snapshot]
+        setCanUndo(true)
     }, [])
 
     useEffect(() => {
         if (!isOpen) return
         setHasDrawn(false)
+        historyRef.current = []
+        setCanUndo(false)
         initCanvas()
 
         if (existingValue && canvasRef.current) {
@@ -729,15 +794,13 @@ function SignatureModal({
                 if (!ctx) return
                 ctx.fillStyle = "#ffffff"
                 ctx.fillRect(0, 0, canvas.width, canvas.height)
+                ctx.imageSmoothingEnabled = true
                 ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-                ctx.strokeStyle = "#0f172a"
-                ctx.lineWidth = 3
-                ctx.lineCap = "round"
-                ctx.lineJoin = "round"
+                applyStrokeStyle(ctx, dprRef.current)
             }
             img.src = existingValue
         }
-    }, [isOpen, existingValue, initCanvas])
+    }, [isOpen, existingValue, initCanvas, applyStrokeStyle])
 
     const getCanvasCoords = (e: React.PointerEvent<HTMLCanvasElement>, canvas: HTMLCanvasElement) => {
         const rect = canvas.getBoundingClientRect()
@@ -753,11 +816,13 @@ function SignatureModal({
         if (readOnly) return
         const canvas = canvasRef.current
         if (!canvas) return
+        pushHistorySnapshot()
         canvas.setPointerCapture(e.pointerId)
         isDrawingRef.current = true
         setHasDrawn(true)
         const ctx = canvas.getContext("2d")
         if (!ctx) return
+        applyStrokeStyle(ctx, dprRef.current)
         const { x, y } = getCanvasCoords(e, canvas)
         ctx.beginPath()
         ctx.moveTo(x, y)
@@ -785,8 +850,35 @@ function SignatureModal({
         }
     }
 
+    const handleUndo = () => {
+        if (historyRef.current.length === 0) return
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext("2d")
+        if (!ctx) return
+        const previous = historyRef.current.pop()
+        if (previous) {
+            ctx.putImageData(previous, 0, 0)
+            applyStrokeStyle(ctx, dprRef.current)
+        }
+        const remaining = historyRef.current.length
+        setCanUndo(remaining > 0)
+        if (remaining === 0) {
+            setHasDrawn(false)
+        }
+    }
+
     const clearCanvas = () => {
-        initCanvas()
+        if (hasDrawn || existingValue) {
+            pushHistorySnapshot()
+        }
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext("2d")
+        if (!ctx) return
+        ctx.fillStyle = "#ffffff"
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        applyStrokeStyle(ctx, dprRef.current)
         setHasDrawn(false)
     }
 
@@ -813,9 +905,9 @@ function SignatureModal({
                 <div className="relative rounded-xl border-2 border-dashed border-[var(--border-strong)] bg-white overflow-hidden">
                     <canvas
                         ref={canvasRef}
-                        width={640}
-                        height={260}
-                        className={`w-full h-[200px] sm:h-[220px] block touch-none select-none ${
+                        width={SIG_LOGICAL_WIDTH}
+                        height={SIG_LOGICAL_HEIGHT}
+                        className={`aspect-[640/260] w-full block touch-none select-none ${
                             readOnly ? "cursor-default" : "cursor-crosshair"
                         }`}
                         onPointerDown={handlePointerDown}
@@ -842,9 +934,12 @@ function SignatureModal({
                     </div>
                 ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button variant="outline" size="sm" onClick={handleUndo} disabled={!canUndo}>
+                                Undo
+                            </Button>
                             <Button variant="outline" size="sm" onClick={clearCanvas}>
-                                Bersihkan Kanvas
+                                Hapus
                             </Button>
                             {existingValue && (
                                 <Button variant="ghost" size="sm" onClick={onClearSaved} className="text-rose-600 hover:text-rose-700 hover:bg-rose-50">

@@ -25,6 +25,9 @@ model User {
   activityLogs   ActivityLog[]
   nilaiAuditLogs NilaiAuditLog[]
   absensiGuru    AbsensiGuru[]
+
+  @@index([role, isActive])
+  @@index([kelas, role])
 }
 
 // School settings
@@ -42,6 +45,9 @@ model SchoolSettings {
   tahunAjaran    String  @default("2025/2026")
   semesterAktif  Int     @default(1)
   kkm            Int     @default(70)
+  bobotFormatif  Int     @default(60)
+  bobotSts       Int     @default(20)
+  bobotSas       Int     @default(20)
 }
 
 // Wali kelas per class
@@ -69,6 +75,11 @@ model Siswa {
   nilai          Nilai[]
   riwayatKelas   RiwayatKelas[]
   nilaiAuditLogs NilaiAuditLog[]
+  peminjamanBuku PeminjamanBuku[]
+
+  @@index([kelas, status])
+  @@index([status, tahunLulus])
+  @@index([nama])
 }
 
 // Daily attendance
@@ -147,15 +158,31 @@ model Jurnal {
   @@index([tahunAjaran, semester])
 }
 
-// Custom mapel names per class (overrides default config)
+// Custom mapel names & per-subject KKM/KKTP per class (overrides default config)
 model MapelKelas {
   id        String @id @default(cuid())
   kelas     Int
   mapelCode String // Internal code (e.g., "B.Inggris")
   namaMapel String // Display name that can be edited
+  kkm       Int?   // Optional per-subject KKM/KKTP override (defaults to SchoolSettings.kkm)
 
   @@unique([kelas, mapelCode])
   @@index([kelas])
+}
+
+// Tujuan Pembelajaran (TP) Kurikulum Merdeka per Kelas/Mapel/Semester
+model TujuanPembelajaran {
+  id        String   @id @default(cuid())
+  kelas     Int
+  mapel     String
+  semester  Int      @default(1)
+  kode      String   // e.g., "TP-1", "TP-2"
+  deskripsi String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([kelas, mapel, semester, kode])
+  @@index([kelas, mapel, semester])
 }
 
 // Teacher daily attendance
@@ -192,43 +219,116 @@ model Buku {
   lokasi      String?  // Rak/Lokasi buku
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  peminjaman  PeminjamanBuku[]
+
+  @@index([kategori])
+  @@index([kelas])
+  @@index([isbn])
+  @@index([judul])
+}
+
+// Sirkulasi Peminjaman Buku Perpustakaan
+model PeminjamanBuku {
+  id             String    @id @default(cuid())
+  bukuId         String
+  buku           Buku      @relation(fields: [bukuId], references: [id], onDelete: Cascade)
+  siswaId        String?
+  siswa          Siswa?    @relation(fields: [siswaId], references: [id], onDelete: SetNull)
+  namaPeminjam   String
+  kelas          Int?
+  tanggalPinjam  DateTime  @db.Date
+  jatuhTempo     DateTime  @db.Date
+  tanggalKembali DateTime? @db.Date
+  jumlah         Int       @default(1)
+  status         String    @default("dipinjam") // dipinjam, kembali, hilang
+  denda          Int       @default(0)
+  catatan        String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([bukuId, status])
+  @@index([siswaId])
+  @@index([status, jatuhTempo])
 }
 
 // Aset sekolah - Kartu Inventaris Barang (KIB)
 model Aset {
-  id               String    @id @default(cuid())
+  id               String       @id @default(cuid())
   namaAset         String
-  kib              String    // A=Tanah, B=Peralatan/Mesin, C=Gedung, D=Jalan/Jaringan, E=Aset Lainnya
-  kategori         String    // Sub-kategori: Perabot, Elektronik, Alat Olahraga, dll
-  jumlah           Int       @default(1)
-  kondisi          String    // Baik, Rusak Ringan, Rusak Berat
-  lokasi           String?   // Ruang/lokasi penyimpanan
-  tahunPerolehan   Int       // Tahun barang diperoleh
-  sumberDana       String    // BOS Reguler, BOS Kinerja, Hibah Pemda, Komite
-  hargaPerolehan   Float     // Harga beli awal (untuk ARKAS/SIPD)
-  nilaiPerUnit     Float?    // Nilai per unit saat ini (opsional)
-  buktiKepemilikan String?   // No. sertifikat/faktur/nota
-  tanggalBeli      DateTime? @db.Date
+  kodeBarang       String?      // Kode barang BMD / ARKAS (e.g. 1.3.2.05.01)
+  nomorRegister    String?      // Nomor register barang (e.g. 0001)
+  kib              String       // A=Tanah, B=Peralatan/Mesin, C=Gedung, D=Jalan/Jaringan, E=Aset Lainnya
+  kategori         String       // Sub-kategori: Perabot, Elektronik, Alat Olahraga, dll
+  jumlah           Int          @default(1)
+  kondisi          String       // Baik, Rusak Ringan, Rusak Berat
+  lokasi           String?      // Ruang/lokasi penyimpanan
+  tahunPerolehan   Int          // Tahun barang diperoleh
+  sumberDana       String       // BOS Reguler, BOS Kinerja, Hibah Pemda, Komite
+  hargaPerolehan   Float        // Harga beli awal (untuk ARKAS/SIPD)
+  nilaiPerUnit     Float?       // Nilai per unit saat ini (opsional)
+  umurEkonomis     Int?         // Umur ekonomis (tahun) untuk hitung penyusutan
+  statusAset       String       @default("aktif") // aktif, dihapuskan
+  buktiKepemilikan String?      // No. sertifikat/faktur/nota
+  tanggalBeli      DateTime?    @db.Date
   keterangan       String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  mutasi           MutasiAset[]
+
+  @@index([kib, kondisi])
+  @@index([sumberDana])
+  @@index([tahunPerolehan])
+  @@index([kodeBarang])
+  @@index([statusAset])
+}
+
+// Riwayat Mutasi, Pemeliharaan & Berita Acara Penghapusan Aset
+model MutasiAset {
+  id               String   @id @default(cuid())
+  asetId           String
+  aset             Aset     @relation(fields: [asetId], references: [id], onDelete: Cascade)
+  jenis            String   // MUTASI_LOKASI, UBAH_KONDISI, PEMELIHARAAN, PENGHAPUSAN
+  tanggal          DateTime @db.Date
+  lokasiLama       String?
+  lokasiBaru       String?
+  kondisiLama      String?
+  kondisiBaru      String?
+  nomorBeritaAcara String?
+  keterangan       String?
+  userId           String?
+  createdAt        DateTime @default(now())
+
+  @@index([asetId, tanggal])
+  @@index([jenis])
+}
+
+// Distributed Serverless Rate Limiting Bucket (Postgres-backed)
+model RateLimitBucket {
+  key       String   @id
+  count     Int      @default(1)
+  resetAt   DateTime
+  updatedAt DateTime @updatedAt
+
+  @@index([resetAt])
 }
 
 // Jadwal Pelajaran
 model JadwalPelajaran {
-  id        String   @id @default(cuid())
-  kelas     Int
-  hari      String   // Senin, Selasa, Rabu, Kamis, Jumat
-  jamKe     Int      // Urutan jam ke- (1, 2, 3...)
-  waktu     String   // Format: "07:00 - 07:35"
-  mapel     String   // Nama mata pelajaran
-  guru      String?  // Nama guru (opsional, untuk guru mapel)
-  semester  Int      @default(1) // 1 atau 2
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(cuid())
+  kelas       Int
+  hari        String   // Senin, Selasa, Rabu, Kamis, Jumat
+  jamKe       Int      // Urutan jam ke- (1, 2, 3...)
+  waktu       String   // Format: "07:00 - 07:35"
+  mapel       String   // Nama mata pelajaran
+  guru        String?  // Nama guru (opsional, untuk guru mapel)
+  tahunAjaran String   @default("2026/2027")
+  semester    Int      @default(1) // 1 atau 2
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  @@unique([kelas, hari, jamKe, semester])
-  @@index([kelas, semester])
+  @@unique([kelas, hari, jamKe, tahunAjaran, semester])
+  @@index([kelas, tahunAjaran, semester])
+  @@index([tahunAjaran, semester, hari, jamKe])
 }
 
 // Activity Log for audit trail
@@ -245,6 +345,8 @@ model ActivityLog {
   @@index([userId])
   @@index([action])
   @@index([createdAt])
+  @@index([action, createdAt])
+  @@index([userId, createdAt])
 }
 
 // Kalender Akademik - Konfigurasi Semester per Tahun Ajaran

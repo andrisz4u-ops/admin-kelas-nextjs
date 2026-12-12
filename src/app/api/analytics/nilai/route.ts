@@ -3,7 +3,9 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
-import { hasActiveSession } from "@/lib/security"
+import { canTeachMapel, hasActiveSession } from "@/lib/security"
+import { getAllMapelByKelas, getMapelForGuruMapel } from "@/lib/mapelConfig"
+import { computeWeightedSubjectAverage, normalizeGradeWeights } from "@/lib/gradeCalculation"
 
 export const dynamic = "force-dynamic"
 
@@ -36,6 +38,19 @@ export async function GET(request: NextRequest) {
         const tahunAjaran = tahunAjaranParam || activeSchoolYear
         const isCurrentActiveYear = tahunAjaran === activeSchoolYear
         const kkm = settings?.kkm ?? 70
+        const weights = normalizeGradeWeights(settings)
+
+        // Safely load per-class MapelKelas KKTP overrides (guarded for Vitest mocks without mapelKelas)
+        const mapelOverrides =
+            typeof prisma.mapelKelas?.findMany === "function"
+                ? (await prisma.mapelKelas.findMany({ where: { kelas } })) || []
+                : []
+        const overrideKkmMap: Record<string, number> = {}
+        for (const ov of mapelOverrides) {
+            if (ov?.mapelCode && typeof ov.kkm === "number" && Number.isFinite(ov.kkm)) {
+                overrideKkmMap[ov.mapelCode] = ov.kkm
+            }
+        }
 
         const riwayat = await prisma.riwayatKelas.findMany({
             where: { kelas, tahunAjaran, status: { not: "nonaktif" } },
@@ -75,7 +90,7 @@ export async function GET(request: NextRequest) {
         const safeSemester = Number.isNaN(semester) ? 1 : semester
 
         // Avoid unnecessary siswa join & skip DB call when class has no students
-        const grades =
+        const rawGrades =
             studentIds.length > 0
                 ? await prisma.nilai.findMany({
                       where: {
@@ -93,6 +108,12 @@ export async function GET(request: NextRequest) {
                   })
                 : []
 
+        // Isolate guru_mapel strictly to their assigned mapelDiampu
+        const grades =
+            session.user.role === "guru_mapel"
+                ? rawGrades.filter((g) => canTeachMapel(session.user.mapelDiampu, g.mapel))
+                : rawGrades
+
         // Group grades in O(N) by subject and by student
         const gradesBySubject = new Map<string, number[]>()
         const gradesByStudent = new Map<string, typeof grades>()
@@ -104,6 +125,7 @@ export async function GET(request: NextRequest) {
             poor: 0,
         }
 
+        const belowBandMin = Math.max(0, kkm - 10)
         for (const g of grades) {
             const sList = gradesBySubject.get(g.mapel)
             if (sList) sList.push(g.nilai)
@@ -114,7 +136,7 @@ export async function GET(request: NextRequest) {
             else gradesByStudent.set(g.siswaId, [g])
 
             if (g.nilai < kkm) {
-                if (g.nilai >= Math.max(0, kkm - 10)) distribution.belowAverage++
+                if (g.nilai >= belowBandMin) distribution.belowAverage++
                 else distribution.poor++
             } else if (g.nilai >= 90) {
                 distribution.excellent++
@@ -125,49 +147,170 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        // Dynamic non-inverted distribution buckets adapting cleanly to any KKM (including KKM >= 80 or >= 90)
+        const distributionBuckets: Array<{
+            key: "excellent" | "good" | "average" | "belowAverage" | "poor"
+            label: string
+            min: number
+            max: number
+            count: number
+            tone: "success" | "info" | "warning" | "danger"
+        }> = []
+
+        if (kkm >= 90) {
+            distributionBuckets.push({
+                key: "excellent",
+                label: `Tuntas / Sangat Baik (${kkm}–100)`,
+                min: kkm,
+                max: 100,
+                count: distribution.excellent,
+                tone: "success",
+            })
+        } else if (kkm >= 80) {
+            distributionBuckets.push(
+                {
+                    key: "excellent",
+                    label: "Sangat Baik (90–100)",
+                    min: 90,
+                    max: 100,
+                    count: distribution.excellent,
+                    tone: "success",
+                },
+                {
+                    key: "good",
+                    label: `Baik / Tuntas (${kkm}–89)`,
+                    min: kkm,
+                    max: 89,
+                    count: distribution.good,
+                    tone: "info",
+                }
+            )
+        } else {
+            distributionBuckets.push(
+                {
+                    key: "excellent",
+                    label: "Sangat Baik (90–100)",
+                    min: 90,
+                    max: 100,
+                    count: distribution.excellent,
+                    tone: "success",
+                },
+                {
+                    key: "good",
+                    label: "Baik (80–89)",
+                    min: 80,
+                    max: 89,
+                    count: distribution.good,
+                    tone: "info",
+                },
+                {
+                    key: "average",
+                    label: `Cukup (${kkm}–79)`,
+                    min: kkm,
+                    max: 79,
+                    count: distribution.average,
+                    tone: "warning",
+                }
+            )
+        }
+
+        if (kkm > 0) {
+            distributionBuckets.push({
+                key: "belowAverage",
+                label: `Kurang (${belowBandMin}–${kkm - 1})`,
+                min: belowBandMin,
+                max: kkm - 1,
+                count: distribution.belowAverage,
+                tone: "warning",
+            })
+        }
+        if (belowBandMin > 0) {
+            distributionBuckets.push({
+                key: "poor",
+                label: `Perlu Perhatian (0–${belowBandMin - 1})`,
+                min: 0,
+                max: belowBandMin - 1,
+                count: distribution.poor,
+                tone: "danger",
+            })
+        }
+
         const subjects = Array.from(gradesBySubject.keys()).sort()
         const gradeTypes = ["UH1", "UH2", "UH3", "UTS", "UAS"]
 
-        const subjectStats: Record<string, { avg: number; min: number; max: number; count: number }> = {}
-        for (const mapel of subjects) {
-            const subjectGrades = gradesBySubject.get(mapel) || []
-            if (subjectGrades.length > 0) {
-                subjectStats[mapel] = {
-                    avg: Math.round(subjectGrades.reduce((a, b) => a + b, 0) / subjectGrades.length),
-                    min: Math.min(...subjectGrades),
-                    max: Math.max(...subjectGrades),
-                    count: subjectGrades.length,
-                }
+        const kkmByMapel: Record<string, number> = {}
+        const baseMapelList =
+            session.user.role === "guru_mapel"
+                ? session.user.mapelDiampu
+                    ? getMapelForGuruMapel(session.user.mapelDiampu)
+                    : []
+                : getAllMapelByKelas(kelas)
+        for (const m of baseMapelList) {
+            kkmByMapel[m] = overrideKkmMap[m] ?? kkm
+        }
+        for (const m of subjects) {
+            if (!(m in kkmByMapel)) {
+                kkmByMapel[m] = overrideKkmMap[m] ?? kkm
             }
         }
 
-        // Student rankings using the SAME equal-weighted subject average formula as /api/rekap/nilai
+        // Track weighted per-student subject averages for consistent subjectStats & rankings
+        const weightedSubjectScores = new Map<string, number[]>()
+
+        // Student rankings using the SAME Kurikulum Merdeka weighted subject average formula as /api/rekap/nilai
         // Uses standard competition ranking (1, 1, 3) for ties and unrounded means for class average
         const studentAverages: { id: string; nama: string; avg: number; exactAvg: number; gradeCount: number }[] = []
         for (const student of students) {
             const studentGrades = gradesByStudent.get(student.id) || []
             if (studentGrades.length > 0) {
-                const byMapel = new Map<string, number[]>()
+                const byMapel = new Map<string, Array<{ jenisNilai: string; nilai: number }>>()
                 for (const g of studentGrades) {
                     const arr = byMapel.get(g.mapel)
-                    if (arr) arr.push(g.nilai)
-                    else byMapel.set(g.mapel, [g.nilai])
+                    if (arr) arr.push({ jenisNilai: g.jenisNilai, nilai: g.nilai })
+                    else byMapel.set(g.mapel, [{ jenisNilai: g.jenisNilai, nilai: g.nilai }])
                 }
                 const subjectMeans: number[] = []
-                for (const vals of byMapel.values()) {
-                    subjectMeans.push(vals.reduce((a, b) => a + b, 0) / vals.length)
+                for (const [m, entries] of byMapel.entries()) {
+                    const weighted = computeWeightedSubjectAverage(entries, weights)
+                    if (weighted !== null) {
+                        subjectMeans.push(weighted)
+                        const sWeighted = weightedSubjectScores.get(m)
+                        if (sWeighted) sWeighted.push(weighted)
+                        else weightedSubjectScores.set(m, [weighted])
+                    }
                 }
-                const equalWeightedAvg = subjectMeans.reduce((a, b) => a + b, 0) / subjectMeans.length
-                studentAverages.push({
-                    id: student.id,
-                    nama: student.nama,
-                    avg: Math.round(equalWeightedAvg * 10) / 10,
-                    exactAvg: equalWeightedAvg,
-                    gradeCount: studentGrades.length,
-                })
+                if (subjectMeans.length > 0) {
+                    const equalWeightedAvg = subjectMeans.reduce((a, b) => a + b, 0) / subjectMeans.length
+                    studentAverages.push({
+                        id: student.id,
+                        nama: student.nama,
+                        avg: Math.round(equalWeightedAvg * 10) / 10,
+                        exactAvg: equalWeightedAvg,
+                        gradeCount: studentGrades.length,
+                    })
+                }
             }
         }
         studentAverages.sort((a, b) => b.avg - a.avg || a.nama.localeCompare(b.nama, "id"))
+
+        const subjectStats: Record<string, { avg: number; min: number; max: number; count: number; kkm: number }> = {}
+        for (const mapel of subjects) {
+            const subjectGrades = gradesBySubject.get(mapel) || []
+            const studentWeightedList = weightedSubjectScores.get(mapel) || []
+            if (subjectGrades.length > 0) {
+                const avgBase =
+                    studentWeightedList.length > 0
+                        ? studentWeightedList.reduce((a, b) => a + b, 0) / studentWeightedList.length
+                        : subjectGrades.reduce((a, b) => a + b, 0) / subjectGrades.length
+                subjectStats[mapel] = {
+                    avg: Math.round(avgBase),
+                    min: Math.min(...subjectGrades),
+                    max: Math.max(...subjectGrades),
+                    count: subjectGrades.length,
+                    kkm: kkmByMapel[mapel] ?? kkm,
+                }
+            }
+        }
 
         const rankedStudents: Array<{ id: string; nama: string; avg: number; gradeCount: number; rank: number }> = []
         for (let idx = 0; idx < studentAverages.length; idx++) {
@@ -182,11 +325,11 @@ export async function GET(request: NextRequest) {
             })
         }
 
-        // Top 5 and non-overlapping Bottom 5 (students needing attention)
-        const topStudents = rankedStudents.slice(0, 5)
+        // Top 5 (strictly meeting KKM so topStudents never overlaps with at-risk students on small classes)
+        const topStudents = rankedStudents.filter((s) => s.avg >= kkm).slice(0, 5)
         const topIds = new Set(topStudents.map((s) => s.id))
         const bottomStudents = rankedStudents
-            .filter((s) => !topIds.has(s.id) || s.avg < kkm)
+            .filter((s) => !topIds.has(s.id))
             .slice(-5)
             .reverse()
 
@@ -202,12 +345,17 @@ export async function GET(request: NextRequest) {
                     bySubject[g.mapel][g.jenisNilai] = g.nilai
                 }
 
-                const subjectAverages: { mapel: string; avg: number; grades: Record<string, number> }[] = []
+                const subjectAverages: { mapel: string; avg: number; kkm: number; grades: Record<string, number> }[] = []
                 for (const [mapel, gradesByType] of Object.entries(bySubject)) {
-                    const values = Object.values(gradesByType)
+                    const entries = Object.entries(gradesByType).map(([jenisNilai, val]) => ({
+                        jenisNilai,
+                        nilai: val,
+                    }))
+                    const weighted = computeWeightedSubjectAverage(entries, weights)
                     subjectAverages.push({
                         mapel,
-                        avg: Math.round(values.reduce((a, b) => a + b, 0) / values.length),
+                        avg: weighted !== null ? Math.round(weighted) : 0,
+                        kkm: kkmByMapel[mapel] ?? kkm,
                         grades: gradesByType,
                     })
                 }
@@ -234,6 +382,8 @@ export async function GET(request: NextRequest) {
             semester: safeSemester,
             tahunAjaran,
             kkm,
+            kkmByMapel,
+            weights,
             totalStudents: students.length,
             totalGrades: grades.length,
             overallClassAvg,
@@ -243,6 +393,7 @@ export async function GET(request: NextRequest) {
             topStudents,
             bottomStudents,
             distribution,
+            distributionBuckets,
             studentDetail,
             students: students.map((s) => ({ id: s.id, nama: s.nama })),
         })

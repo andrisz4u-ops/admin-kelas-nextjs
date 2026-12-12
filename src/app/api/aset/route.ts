@@ -5,11 +5,29 @@ import { prisma } from "@/lib/prisma"
 import { Prisma } from "@prisma/client"
 import { hasActiveSession } from "@/lib/security"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
+import { computeAssetDepreciation } from "@/lib/assetDepreciation"
 
 const VALID_KIB = new Set(["A", "B", "C", "D", "E"])
 const VALID_KONDISI = new Set(["Baik", "Rusak Ringan", "Rusak Berat"])
+const VALID_STATUS_ASET = new Set(["aktif", "dihapuskan"])
 
-// GET - List aset with optional search & pagination
+function parseOptionalUmurEkonomis(raw: unknown): { valid: boolean; value: number | null } {
+    if (raw === undefined || raw === null || String(raw).trim() === "") {
+        return { valid: true, value: null }
+    }
+    const str = String(raw).trim()
+    if (!/^\d+$/.test(str)) {
+        return { valid: false, value: null }
+    }
+    const parsed = parseInt(str, 10)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+        return { valid: false, value: null }
+    }
+    return { valid: true, value: parsed }
+}
+
+// GET - List aset with optional search, statusAset filter & pagination
 export async function GET(request: Request) {
     try {
         const session = await getServerSession(authOptions)
@@ -22,6 +40,7 @@ export async function GET(request: Request) {
         const kategori = searchParams.get("kategori") || undefined
         const kib = searchParams.get("kib") || undefined
         const kondisi = searchParams.get("kondisi") || undefined
+        const statusAset = searchParams.get("statusAset") || undefined
         const pageParam = searchParams.get("page")
         const limitParam = searchParams.get("limit")
 
@@ -29,9 +48,14 @@ export async function GET(request: Request) {
         if (kategori && kategori !== "all") where.kategori = kategori
         if (kib && kib !== "all") where.kib = kib
         if (kondisi && kondisi !== "all") where.kondisi = kondisi
+        if (statusAset && statusAset !== "all" && VALID_STATUS_ASET.has(statusAset)) {
+            where.statusAset = statusAset
+        }
         if (q) {
             where.OR = [
                 { namaAset: { contains: q, mode: "insensitive" } },
+                { kodeBarang: { contains: q, mode: "insensitive" } },
+                { nomorRegister: { contains: q, mode: "insensitive" } },
                 { lokasi: { contains: q, mode: "insensitive" } },
                 { keterangan: { contains: q, mode: "insensitive" } },
             ]
@@ -55,7 +79,7 @@ export async function GET(request: Request) {
             ])
 
             return NextResponse.json({
-                data,
+                data: data.map((a) => ({ ...a, depreciation: computeAssetDepreciation(a) })),
                 total,
                 page,
                 limit,
@@ -68,7 +92,7 @@ export async function GET(request: Request) {
             orderBy: { namaAset: "asc" }
         })
 
-        return NextResponse.json(aset)
+        return NextResponse.json(aset.map((a) => ({ ...a, depreciation: computeAssetDepreciation(a) })))
     } catch (error) {
         console.error("Error fetching aset:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
@@ -89,9 +113,9 @@ export async function POST(request: Request) {
 
         const body = await request.json()
         const {
-            namaAset, kib, kategori, jumlah, kondisi, lokasi,
+            namaAset, kodeBarang, nomorRegister, kib, kategori, jumlah, kondisi, lokasi,
             tahunPerolehan, sumberDana, hargaPerolehan,
-            nilaiPerUnit, buktiKepemilikan, tanggalBeli, keterangan
+            nilaiPerUnit, umurEkonomis, statusAset, buktiKepemilikan, tanggalBeli, keterangan
         } = body
 
         if (!namaAset || !kib || !kategori || !kondisi || tahunPerolehan === undefined || !sumberDana || hargaPerolehan === undefined) {
@@ -105,6 +129,19 @@ export async function POST(request: Request) {
         const cleanKondisi = String(kondisi).trim()
         if (!VALID_KONDISI.has(cleanKondisi)) {
             return NextResponse.json({ error: "Kondisi harus Baik, Rusak Ringan, atau Rusak Berat" }, { status: 400 })
+        }
+
+        const cleanStatusAset =
+            statusAset !== undefined && statusAset !== null && String(statusAset).trim() !== ""
+                ? String(statusAset).trim().toLowerCase()
+                : "aktif"
+        if (!VALID_STATUS_ASET.has(cleanStatusAset)) {
+            return NextResponse.json({ error: "Status aset harus aktif atau dihapuskan" }, { status: 400 })
+        }
+
+        const umurCheck = parseOptionalUmurEkonomis(umurEkonomis)
+        if (!umurCheck.valid) {
+            return NextResponse.json({ error: "Umur ekonomis harus bilangan bulat antara 1 sampai 100 tahun" }, { status: 400 })
         }
 
         const parsedJumlah = jumlah !== undefined && jumlah !== null && String(jumlah) !== "" ? parseInt(String(jumlah), 10) : 1
@@ -138,6 +175,8 @@ export async function POST(request: Request) {
         const aset = await prisma.aset.create({
             data: {
                 namaAset: String(namaAset).trim(),
+                kodeBarang: kodeBarang && String(kodeBarang).trim() !== "" ? String(kodeBarang).trim().slice(0, 100) : null,
+                nomorRegister: nomorRegister && String(nomorRegister).trim() !== "" ? String(nomorRegister).trim().slice(0, 100) : null,
                 kib: cleanKib,
                 kategori: String(kategori).trim(),
                 jumlah: parsedJumlah,
@@ -147,13 +186,23 @@ export async function POST(request: Request) {
                 sumberDana: String(sumberDana).trim(),
                 hargaPerolehan: parsedHarga,
                 nilaiPerUnit: parsedNilaiPerUnit,
+                umurEkonomis: umurCheck.value,
+                statusAset: cleanStatusAset,
                 buktiKepemilikan: buktiKepemilikan ? String(buktiKepemilikan).trim() : null,
                 tanggalBeli: parsedTanggalBeli,
                 keterangan: keterangan ? String(keterangan).trim() : null
             }
         })
 
-        return NextResponse.json(aset, { status: 201 })
+        await logActivity({
+            userId: session.user.id,
+            action: "CREATE",
+            details: `Menambahkan aset: ${aset.namaAset} (KIB ${aset.kib}, ${aset.jumlah} unit)`,
+            metadata: { asetId: aset.id, kib: aset.kib, jumlah: aset.jumlah, kodeBarang: aset.kodeBarang },
+            ipAddress: extractRequestIp(request.headers),
+        })
+
+        return NextResponse.json({ ...aset, depreciation: computeAssetDepreciation(aset) }, { status: 201 })
     } catch (error) {
         console.error("Error creating aset:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })

@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import ExcelJS from "exceljs"
 import { extractExcelCellText, parseIndonesianNumber, hasActiveSession } from "@/lib/security"
-import { getWIBDateParts } from "@/lib/dateUtils"
+import { getWIBDateParts, parseToUTCMidnight } from "@/lib/dateUtils"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = "force-dynamic"
 
@@ -13,6 +14,19 @@ const VALID_KONDISI = ["Baik", "Rusak Ringan", "Rusak Berat"]
 const VALID_SUMBER_DANA = ["BOS Reguler", "BOS Kinerja", "Hibah Pusat", "Hibah Pemda", "Komite", "Lainnya"]
 const MAX_EXCEL_BYTES = 5 * 1024 * 1024 // 5MB
 const MAX_IMPORT_ROWS = 2000
+
+function normalizeHeader(text: string): string {
+    return text.toLowerCase().replace(/[^a-z0-9]/g, "")
+}
+
+function makeAsetDedupKey(item: { namaAset: string; kib: string; tahunPerolehan: number; lokasi?: string | null }): string {
+    return [
+        item.namaAset.trim().toLowerCase(),
+        item.kib.trim().toUpperCase(),
+        String(item.tahunPerolehan),
+        (item.lokasi || "").trim().toLowerCase(),
+    ].join("|")
+}
 
 // POST - Import aset from Excel
 export async function POST(request: Request) {
@@ -55,14 +69,55 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: "No worksheet found" }, { status: 400 })
         }
 
-        if (worksheet.rowCount > MAX_IMPORT_ROWS + 1) {
+        if (worksheet.rowCount > MAX_IMPORT_ROWS + 25) {
             return NextResponse.json(
                 { error: `Maksimal ${MAX_IMPORT_ROWS} baris data per file Excel.` },
                 { status: 400 }
             )
         }
 
-        const asetToImport: {
+        // Dynamically detect header row (supports both simple templates & exported KIB sheets with kop rows)
+        let headerRowNumber = 1
+        const colMap: Partial<Record<string, number>> = {}
+
+        const scanLimit = Math.min(20, worksheet.rowCount)
+        for (let r = 1; r <= scanLimit; r++) {
+            const row = worksheet.getRow(r)
+            const candidateMap: Partial<Record<string, number>> = {}
+            row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+                const norm = normalizeHeader(extractExcelCellText(cell.value))
+                if (!norm) return
+                if (norm === "kib") candidateMap.kib = colNumber
+                else if (norm === "namaaset" || norm === "namabarang" || norm === "nama") candidateMap.namaAset = colNumber
+                else if (norm === "kategori" || norm === "subkategori") candidateMap.kategori = colNumber
+                else if (norm === "jumlah" || norm === "qty" || norm === "jml" || norm === "unit") candidateMap.jumlah = colNumber
+                else if (norm === "kondisi") candidateMap.kondisi = colNumber
+                else if (norm === "lokasi" || norm === "ruang" || norm === "tempat") candidateMap.lokasi = colNumber
+                else if (norm === "tahun" || norm === "tahunperolehan" || norm === "thn") candidateMap.tahunPerolehan = colNumber
+                else if (norm === "sumberdana" || norm === "sumber" || norm === "dana") candidateMap.sumberDana = colNumber
+                else if (norm === "hargaperolehan" || norm === "hargasatuan" || norm === "harga") candidateMap.hargaPerolehan = colNumber
+                else if (norm === "nilaiunit" || norm === "nilaiperunit") candidateMap.nilaiPerUnit = colNumber
+                else if (norm === "tglbeli" || norm === "tanggalbeli" || norm === "tanggalpembelian") candidateMap.tanggalBeli = colNumber
+                else if (norm === "buktikepemilikan" || norm === "bukti" || norm === "nobukti") candidateMap.buktiKepemilikan = colNumber
+                else if (norm === "keterangan" || norm === "ket") candidateMap.keterangan = colNumber
+            })
+
+            if (candidateMap.namaAset && (candidateMap.kib || candidateMap.kategori)) {
+                headerRowNumber = r
+                Object.assign(colMap, candidateMap)
+                break
+            }
+        }
+
+        const hasHeaderMap = Object.keys(colMap).length > 0
+        const getCol = (field: string, fallbackCol: number): number | null => {
+            if (hasHeaderMap) {
+                return colMap[field] ?? null
+            }
+            return fallbackCol
+        }
+
+        const asetCandidates: {
             namaAset: string
             kib: string
             kategori: string
@@ -73,50 +128,82 @@ export async function POST(request: Request) {
             sumberDana: string
             hargaPerolehan: number
             nilaiPerUnit: number | null
+            tanggalBeli: Date | null
             buktiKepemilikan: string | null
             keterangan: string | null
         }[] = []
 
         const currentYear = getWIBDateParts().year
 
-        // Skip header row (row 1), start from row 2
         worksheet.eachRow((row, rowNumber) => {
-            if (rowNumber === 1) return // Skip header
+            if (rowNumber <= headerRowNumber) return // Skip kop & header rows
 
-            const kib = extractExcelCellText(row.getCell(2).value).toUpperCase()
-            const namaAset = extractExcelCellText(row.getCell(3).value)
-            const kategori = extractExcelCellText(row.getCell(4).value)
+            const kibCol = getCol("kib", 2)
+            const namaCol = getCol("namaAset", 3)
+            const kategoriCol = getCol("kategori", 4)
+            const jumlahCol = getCol("jumlah", 5)
+            const kondisiCol = getCol("kondisi", 6)
+            const lokasiCol = getCol("lokasi", 7)
+            const tahunCol = getCol("tahunPerolehan", 8)
+            const sumberCol = getCol("sumberDana", 9)
+            const hargaCol = getCol("hargaPerolehan", 10)
+            const nilaiCol = getCol("nilaiPerUnit", 11)
+            const tglBeliCol = getCol("tanggalBeli", -1)
+            const buktiCol = getCol("buktiKepemilikan", 12)
+            const ketCol = getCol("keterangan", 13)
 
-            if (!namaAset || !kib || !kategori) return // Skip empty rows
+            const kib = kibCol ? extractExcelCellText(row.getCell(kibCol).value).toUpperCase() : ""
+            const namaAset = namaCol ? extractExcelCellText(row.getCell(namaCol).value) : ""
+            const kategori = kategoriCol ? extractExcelCellText(row.getCell(kategoriCol).value) : ""
+
+            // Skip empty, TOTAL footer, or signature block rows
+            if (!namaAset || !kib || !kategori) return
+            if (/^(total|jumlah|kepala sekolah|mengetahui|nip\.?)/i.test(namaAset.trim())) return
             if (!VALID_KIB.includes(kib)) return
 
-            const jumlahParsed = parseIndonesianNumber(row.getCell(5).value)
+            const jumlahParsed = jumlahCol ? parseIndonesianNumber(row.getCell(jumlahCol).value) : null
             const jumlah = jumlahParsed && jumlahParsed > 0 ? Math.round(jumlahParsed) : 1
 
-            let kondisi = extractExcelCellText(row.getCell(6).value) || "Baik"
+            let kondisi = (kondisiCol ? extractExcelCellText(row.getCell(kondisiCol).value) : "") || "Baik"
             if (!VALID_KONDISI.includes(kondisi)) kondisi = "Baik"
 
-            const lokasi = extractExcelCellText(row.getCell(7).value) || null
+            const rawLokasi = lokasiCol ? extractExcelCellText(row.getCell(lokasiCol).value) : ""
+            const lokasi = rawLokasi && rawLokasi !== "-" ? rawLokasi : null
 
-            const tahunParsed = parseIndonesianNumber(row.getCell(8).value)
+            const tahunParsed = tahunCol ? parseIndonesianNumber(row.getCell(tahunCol).value) : null
             const tahunPerolehan =
                 tahunParsed && tahunParsed >= 1950 && tahunParsed <= currentYear + 1
                     ? Math.round(tahunParsed)
                     : currentYear
 
-            let sumberDana = extractExcelCellText(row.getCell(9).value) || "BOS Reguler"
+            let sumberDana = (sumberCol ? extractExcelCellText(row.getCell(sumberCol).value) : "") || "BOS Reguler"
             if (!VALID_SUMBER_DANA.includes(sumberDana)) sumberDana = "BOS Reguler"
 
-            const hargaParsed = parseIndonesianNumber(row.getCell(10).value)
+            const hargaParsed = hargaCol ? parseIndonesianNumber(row.getCell(hargaCol).value) : null
             const hargaPerolehan = hargaParsed !== null && hargaParsed >= 0 ? hargaParsed : 0
 
-            const nilaiParsed = parseIndonesianNumber(row.getCell(11).value)
+            const nilaiParsed = nilaiCol ? parseIndonesianNumber(row.getCell(nilaiCol).value) : null
             const nilaiPerUnit = nilaiParsed !== null && nilaiParsed >= 0 ? nilaiParsed : null
 
-            const buktiKepemilikan = extractExcelCellText(row.getCell(12).value) || null
-            const keterangan = extractExcelCellText(row.getCell(13).value) || null
+            let tanggalBeli: Date | null = null
+            if (tglBeliCol && tglBeliCol > 0) {
+                const rawTgl = row.getCell(tglBeliCol).value
+                const tglText = extractExcelCellText(rawTgl)
+                if (tglText && tglText !== "-") {
+                    const parsedDt = parseToUTCMidnight(rawTgl instanceof Date ? rawTgl : tglText)
+                    if (!Number.isNaN(parsedDt.getTime())) {
+                        tanggalBeli = parsedDt
+                    }
+                }
+            }
 
-            asetToImport.push({
+            const rawBukti = buktiCol ? extractExcelCellText(row.getCell(buktiCol).value) : ""
+            const buktiKepemilikan = rawBukti && rawBukti !== "-" ? rawBukti : null
+
+            const rawKet = ketCol ? extractExcelCellText(row.getCell(ketCol).value) : ""
+            const keterangan = rawKet && rawKet !== "-" ? rawKet : null
+
+            asetCandidates.push({
                 namaAset,
                 kib,
                 kategori,
@@ -127,24 +214,59 @@ export async function POST(request: Request) {
                 sumberDana,
                 hargaPerolehan,
                 nilaiPerUnit,
+                tanggalBeli,
                 buktiKepemilikan,
                 keterangan,
             })
         })
 
-        if (asetToImport.length === 0) {
+        if (asetCandidates.length === 0) {
             return NextResponse.json({ error: "No valid data found in file" }, { status: 400 })
         }
 
-        const result = await prisma.aset.createMany({
-            data: asetToImport,
-            skipDuplicates: true,
+        // Deduplicate against existing DB records & within the uploaded file using (namaAset, kib, tahunPerolehan, lokasi)
+        const existingAset = await prisma.aset.findMany({
+            select: { namaAset: true, kib: true, tahunPerolehan: true, lokasi: true },
+        })
+        const existingKeys = new Set(existingAset.map(makeAsetDedupKey))
+        const asetToImport: typeof asetCandidates = []
+        let skippedDuplicates = 0
+
+        for (const item of asetCandidates) {
+            const key = makeAsetDedupKey(item)
+            if (existingKeys.has(key)) {
+                skippedDuplicates++
+                continue
+            }
+            existingKeys.add(key)
+            asetToImport.push(item)
+        }
+
+        let importedCount = 0
+        if (asetToImport.length > 0) {
+            const result = await prisma.aset.createMany({
+                data: asetToImport,
+                skipDuplicates: true,
+            })
+            importedCount = result.count
+        }
+
+        await logActivity({
+            userId: session.user.id,
+            action: "IMPORT",
+            details: `Import aset dari Excel: ${importedCount} ditambahkan, ${skippedDuplicates} duplikat dilewati`,
+            metadata: { imported: importedCount, skipped: skippedDuplicates, fileName: file.name || null },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json({
             success: true,
-            imported: result.count,
-            message: `Berhasil import ${result.count} aset`,
+            imported: importedCount,
+            skipped: skippedDuplicates,
+            message:
+                skippedDuplicates > 0
+                    ? `Berhasil import ${importedCount} aset (${skippedDuplicates} duplikat dilewati)`
+                    : `Berhasil import ${importedCount} aset`,
         })
     } catch (error) {
         console.error("Error importing aset:", error)

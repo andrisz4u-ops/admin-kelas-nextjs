@@ -1,6 +1,8 @@
 "use client"
 
-import React, { useEffect } from "react"
+import React, { useId, useRef } from "react"
+import { useDialogA11y } from "@/lib/useDialogA11y"
+import { Button } from "./Button"
 
 export interface ConfirmDialogProps {
     open: boolean
@@ -25,43 +27,36 @@ export function ConfirmDialog({
     onConfirm,
     onCancel,
 }: ConfirmDialogProps) {
-    useEffect(() => {
-        if (!open) return
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && !loading) onCancel()
-        }
-        window.addEventListener("keydown", onKeyDown)
-        return () => window.removeEventListener("keydown", onKeyDown)
-    }, [open, loading, onCancel])
+    const dialogRef = useRef<HTMLDivElement>(null)
+    const titleId = useId()
+    const messageId = useId()
+
+    useDialogA11y(open, dialogRef, onCancel, loading)
 
     if (!open) return null
 
-    const confirmBtnClass =
-        variant === "danger"
-            ? "bg-rose-600 hover:bg-rose-700 text-white focus-visible:ring-rose-500"
-            : variant === "warning"
-                ? "bg-amber-600 hover:bg-amber-700 text-white focus-visible:ring-amber-500"
-                : "bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white focus-visible:ring-[var(--brand-primary)]"
-
     const iconWrapClass =
         variant === "danger"
-            ? "bg-rose-50 text-rose-600 border-rose-200"
+            ? "bg-rose-50 text-rose-700 border-rose-200"
             : variant === "warning"
-                ? "bg-amber-50 text-amber-700 border-amber-200"
-                : "bg-[var(--brand-soft)] text-[var(--brand-primary)] border-[#c9ddea]"
+                ? "bg-amber-50 text-amber-800 border-amber-200"
+                : "bg-[var(--brand-soft)] text-[var(--brand-primary)] border-[var(--brand-border)]"
 
     return (
         <div
             className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="confirm-dialog-title"
+            aria-labelledby={titleId}
+            aria-describedby={messageId}
             onClick={() => {
                 if (!loading) onCancel()
             }}
         >
             <div
-                className="bg-white border border-[var(--border-subtle)] rounded-2xl shadow-[var(--shadow-modal)] w-full max-w-md overflow-hidden"
+                ref={dialogRef}
+                tabIndex={-1}
+                className="bg-white border border-[var(--border-subtle)] rounded-2xl shadow-[var(--shadow-modal)] w-full max-w-md overflow-hidden focus:outline-none"
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="p-6 flex items-start gap-4">
@@ -81,31 +76,30 @@ export function ConfirmDialog({
                         )}
                     </div>
                     <div className="space-y-1.5 min-w-0">
-                        <h3 id="confirm-dialog-title" className="font-display text-base font-bold text-[var(--ink-primary)]">
+                        <h3 id={titleId} className="font-display text-base font-bold text-[var(--ink-primary)]">
                             {title}
                         </h3>
-                        <p className="text-sm text-[var(--ink-muted)] whitespace-pre-line leading-relaxed">
+                        <p id={messageId} className="text-sm text-[var(--ink-muted)] whitespace-pre-line leading-relaxed">
                             {message}
                         </p>
                     </div>
                 </div>
                 <div className="px-6 py-3.5 bg-slate-50 border-t border-[var(--border-subtle)] flex justify-end gap-2.5">
-                    <button
-                        type="button"
+                    <Button
+                        variant="outline"
                         disabled={loading}
                         onClick={onCancel}
-                        className="px-4 py-2 text-sm font-semibold text-[var(--ink-secondary)] bg-white border border-[var(--border-strong)] rounded-[10px] hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer"
                     >
                         {cancelLabel}
-                    </button>
-                    <button
-                        type="button"
-                        disabled={loading}
+                    </Button>
+                    <Button
+                        variant={variant === "danger" ? "danger" : "primary"}
+                        loading={loading}
                         onClick={onConfirm}
-                        className={`px-4 py-2 text-sm font-semibold rounded-[10px] transition-colors disabled:opacity-50 cursor-pointer ${confirmBtnClass}`}
+                        className={variant === "warning" ? "!bg-amber-700 hover:!bg-amber-800 !text-white" : undefined}
                     >
-                        {loading ? "Memproses..." : confirmLabel}
-                    </button>
+                        {confirmLabel}
+                    </Button>
                 </div>
             </div>
         </div>

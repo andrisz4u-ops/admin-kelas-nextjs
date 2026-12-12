@@ -1,8 +1,9 @@
 "use client"
 
-import { useState, useMemo, useEffect } from "react"
+import { useState, useMemo, useEffect, useRef, useCallback } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
+import { useDialogA11y } from "@/lib/useDialogA11y"
 import { Button } from "@/components/ui"
 import {
     Jurnal,
@@ -49,17 +50,36 @@ export function PrintPreviewModal({
         const monthNum = parseInt(ymd.split("-")[1] || "1", 10)
         return String(Math.max(0, Math.min(11, monthNum - 1)))
     })
+    const dialogRef = useRef<HTMLDivElement>(null)
+    const printMediaQueryRef = useRef<MediaQueryList | null>(null)
+    const printMediaListenerRef = useRef<((e: MediaQueryListEvent) => void) | null>(null)
+
+    useDialogA11y(true, dialogRef, onClose)
+
+    const cleanupPrintClass = useCallback(() => {
+        document.body.classList.remove("printing-jurnal")
+        if (printMediaQueryRef.current && printMediaListenerRef.current) {
+            if (typeof printMediaQueryRef.current.removeEventListener === "function") {
+                printMediaQueryRef.current.removeEventListener("change", printMediaListenerRef.current)
+            } else if (typeof printMediaQueryRef.current.removeListener === "function") {
+                printMediaQueryRef.current.removeListener(printMediaListenerRef.current)
+            }
+            printMediaQueryRef.current = null
+            printMediaListenerRef.current = null
+        }
+    }, [])
 
     useEffect(() => {
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose()
+        return () => {
+            window.removeEventListener("afterprint", cleanupPrintClass)
+            cleanupPrintClass()
         }
-        window.addEventListener("keydown", handleKeyDown)
-        return () => window.removeEventListener("keydown", handleKeyDown)
-    }, [onClose])
+    }, [cleanupPrintClass])
 
     const teacherName = isModePAI
-        ? session?.user?.name || "Guru Mata Pelajaran"
+        ? waliKelas?.nama ||
+          (session?.user?.role === "guru_mapel" ? session.user.name : null) ||
+          "Guru Mata Pelajaran"
         : waliKelas?.nama || session?.user?.name || "Guru Kelas"
     const schoolName = schoolSettings?.namaSekolah || "SD Negeri 2 Nangerang"
     const subjectName = isModePAI
@@ -143,13 +163,27 @@ export function PrintPreviewModal({
     }
 
     const handlePrint = () => {
+        cleanupPrintClass()
         document.body.classList.add("printing-jurnal")
-        const cleanup = () => {
-            document.body.classList.remove("printing-jurnal")
+        window.addEventListener("afterprint", cleanupPrintClass, { once: true })
+
+        if (typeof window.matchMedia === "function") {
+            const mql = window.matchMedia("print")
+            const onMediaChange = (e: MediaQueryListEvent) => {
+                if (!e.matches) {
+                    cleanupPrintClass()
+                }
+            }
+            printMediaQueryRef.current = mql
+            printMediaListenerRef.current = onMediaChange
+            if (typeof mql.addEventListener === "function") {
+                mql.addEventListener("change", onMediaChange)
+            } else if (typeof mql.addListener === "function") {
+                mql.addListener(onMediaChange)
+            }
         }
-        window.addEventListener("afterprint", cleanup, { once: true })
+
         window.print()
-        setTimeout(cleanup, 3000)
     }
 
     const handleExportExcel = async () => {
@@ -300,9 +334,12 @@ export function PrintPreviewModal({
 
     return (
         <div
-            className="fixed inset-0 bg-slate-900/70 backdrop-blur-[2px] flex flex-col z-50 p-2 sm:p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible print:block"
+            ref={dialogRef}
+            tabIndex={-1}
+            className="fixed inset-0 bg-slate-900/70 backdrop-blur-[2px] flex flex-col z-[70] p-2 sm:p-4 overflow-y-auto focus:outline-none print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible print:block"
             role="dialog"
             aria-modal="true"
+            aria-label="Pratinjau & Cetak Agenda Mengajar Guru"
         >
             <div className="bg-white rounded-[14px] shadow-[var(--shadow-modal)] border border-[var(--border-subtle)] p-4 max-w-5xl w-full mx-auto mb-4 no-print space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -526,7 +563,8 @@ export function PrintPreviewModal({
                                     </span>
                                 </div>
 
-                                <table className="w-full border-collapse border border-black text-xs font-sans">
+                                <div className="overflow-x-auto print:overflow-visible">
+                                    <table className="w-full border-collapse border border-black text-xs font-sans">
                                     <thead>
                                         <tr className="bg-[#dae3f3] text-black text-center font-bold">
                                             <th rowSpan={2} className="border border-black px-2 py-2 w-8">
@@ -572,7 +610,7 @@ export function PrintPreviewModal({
                                         {sItems.length === 0 ? (
                                             Array.from({ length: 6 }).map((_, emptyIdx) => (
                                                 <tr key={`empty-${emptyIdx}`} className="h-8">
-                                                    <td className="border border-black px-2 py-2 text-center text-gray-400">
+                                                    <td className="border border-black px-2 py-2 text-center text-slate-400">
                                                         {emptyIdx + 1}
                                                     </td>
                                                     <td className="border border-black px-2 py-2 text-center"></td>
@@ -648,23 +686,23 @@ export function PrintPreviewModal({
                                                                             {item.siswaAbsen}
                                                                         </div>
                                                                         {item.catatan && (
-                                                                            <div className="text-[9.5px] text-gray-600 italic mt-0.5">
+                                                                            <div className="text-[9.5px] text-slate-600 italic mt-0.5">
                                                                                 * {item.catatan}
                                                                             </div>
                                                                         )}
                                                                     </div>
                                                                 ) : item.catatan ? (
-                                                                    <div className="text-[10px] text-gray-700 italic">
+                                                                    <div className="text-[10px] text-slate-700 italic">
                                                                         * {item.catatan}
                                                                     </div>
                                                                 ) : (
-                                                                    <div className="text-center text-gray-400">
+                                                                    <div className="text-center text-slate-400">
                                                                         -
                                                                     </div>
                                                                 )}
                                                             </td>
                                                             <td className="border border-black px-2 py-2 text-center font-bold">
-                                                                {item.paraf || "✓"}
+                                                                {item.paraf || ""}
                                                             </td>
                                                         </tr>
                                                     )
@@ -677,7 +715,7 @@ export function PrintPreviewModal({
                                                                 key={`empty-${emptyIdx}`}
                                                                 className="h-8"
                                                             >
-                                                                <td className="border border-black px-2 py-2 text-center text-gray-400">
+                                                                <td className="border border-black px-2 py-2 text-center text-slate-400">
                                                                     {sItems.length + emptyIdx + 1}
                                                                 </td>
                                                                 <td className="border border-black px-2 py-2 text-center"></td>
@@ -699,7 +737,8 @@ export function PrintPreviewModal({
                                             </>
                                         )}
                                     </tbody>
-                                </table>
+                                    </table>
+                                </div>
 
                                 <div className="mt-8 pt-4 break-inside-avoid text-xs sm:text-sm">
                                     <div className="flex justify-between items-start">

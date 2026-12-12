@@ -4,6 +4,8 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
 import { checkAcademicWriteAccess, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
+import { determineTahunAjaranSemester } from "@/services/absensiService"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = "force-dynamic"
 
@@ -32,13 +34,46 @@ export async function PUT(
         }
 
         const userRole = session.user.role
-
-        // Kepsek & Pengawas bersifat Read-Only untuk agenda jurnal
-        if (userRole === "kepsek" || userRole === "pengawas") {
-            return NextResponse.json({ error: "Role Anda hanya memiliki izin baca (view-only)." }, { status: 403 })
-        }
-
         const { id } = await params
+        const body = await request.json()
+
+        // Kepsek & Pengawas: hanya boleh memberikan/memperbarui paraf supervisi (strictly { paraf } only)
+        if (userRole === "kepsek" || userRole === "pengawas") {
+            const definedKeys = Object.keys(body || {}).filter((k) => body[k] !== undefined)
+            const hasNonParafFields = definedKeys.some((k) => k !== "paraf")
+            if (hasNonParafFields || !definedKeys.includes("paraf")) {
+                return NextResponse.json(
+                    { error: "Role Anda hanya diizinkan memberikan paraf supervisi pada jurnal, tidak dapat mengubah konten jurnal." },
+                    { status: 403 }
+                )
+            }
+
+            const existing = await prisma.jurnal.findUnique({ where: { id } })
+            if (!existing) {
+                return NextResponse.json({ error: "Jurnal tidak ditemukan" }, { status: 404 })
+            }
+
+            const rawParaf = body.paraf
+            if (rawParaf !== null && typeof rawParaf !== "string") {
+                return NextResponse.json({ error: "Format paraf tidak valid" }, { status: 400 })
+            }
+            const cleanParaf = typeof rawParaf === "string" ? rawParaf.trim().slice(0, 100) || null : null
+
+            const jurnal = await prisma.jurnal.update({
+                where: { id },
+                data: { paraf: cleanParaf },
+            })
+
+            await logActivity({
+                userId: session.user.id,
+                action: "UPDATE",
+                details: `Memberikan paraf supervisi pada jurnal kelas ${existing.kelas} (${existing.mapel})`,
+                metadata: { jurnalId: id, kelas: existing.kelas, paraf: cleanParaf },
+                ipAddress: extractRequestIp(request.headers),
+            })
+
+            return NextResponse.json(jurnal)
+        }
 
         // Periksa apakah jurnal ada dan kepemilikan kelas guru
         const existing = await prisma.jurnal.findUnique({ where: { id } })
@@ -52,7 +87,6 @@ export async function PUT(
             return NextResponse.json({ error: access.error }, { status: access.status })
         }
 
-        const body = await request.json()
         const {
             kelas: bodyKelas,
             tanggal,
@@ -85,11 +119,20 @@ export async function PUT(
             }
         }
 
+        const nextDate = tanggal ? parseToUTCMidnight(tanggal) : existing.tanggal
+        const recalculatedPeriod = tanggal ? determineTahunAjaranSemester(nextDate) : null
+
         const jurnal = await prisma.jurnal.update({
             where: { id },
             data: {
                 kelas: validNextKelas,
-                tanggal: tanggal ? parseToUTCMidnight(tanggal) : existing.tanggal,
+                tanggal: nextDate,
+                ...(recalculatedPeriod
+                    ? {
+                          tahunAjaran: recalculatedPeriod.tahunAjaran,
+                          semester: recalculatedPeriod.semester,
+                      }
+                    : {}),
                 jamKe: jamKe ?? existing.jamKe,
                 mapel: mapel ?? existing.mapel,
                 materi: materi ?? existing.materi,

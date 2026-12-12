@@ -207,10 +207,14 @@ export function JurnalModal({
             <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="jurnal-tanggal"
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Tanggal Pembelajaran
                         </label>
                         <input
+                            id="jurnal-tanggal"
                             type="date"
                             value={form.tanggal}
                             onChange={(e) => setForm({ ...form, tanggal: e.target.value })}
@@ -219,11 +223,15 @@ export function JurnalModal({
                         />
                     </div>
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor={isModePAI ? "jurnal-kelas-sasaran" : undefined}
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             {isModePAI ? "Kelas Sasaran (Lintas Kelas)" : "Hari / Kelas"}
                         </label>
                         {isModePAI ? (
                             <select
+                                id="jurnal-kelas-sasaran"
                                 value={selectedEntryKelas}
                                 onChange={(e) => setSelectedEntryKelas(Number(e.target.value))}
                                 className="input-field font-semibold cursor-pointer"
@@ -278,10 +286,14 @@ export function JurnalModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="jurnal-jamke"
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Jam Pelajaran Ke-
                         </label>
                         <input
+                            id="jurnal-jamke"
                             type="text"
                             value={form.jamKe}
                             onChange={(e) => setForm({ ...form, jamKe: e.target.value })}
@@ -292,7 +304,10 @@ export function JurnalModal({
                     </div>
                     <div>
                         <div className="flex justify-between items-center mb-1">
-                            <label className="text-xs font-semibold text-[var(--ink-secondary)]">
+                            <label
+                                htmlFor="jurnal-mapel"
+                                className="text-xs font-semibold text-[var(--ink-secondary)]"
+                            >
                                 Mata Pelajaran
                             </label>
                             <button
@@ -305,6 +320,7 @@ export function JurnalModal({
                         </div>
                         {customMapel ? (
                             <input
+                                id="jurnal-mapel"
                                 type="text"
                                 value={form.mapel}
                                 onChange={(e) => setForm({ ...form, mapel: e.target.value })}
@@ -314,6 +330,7 @@ export function JurnalModal({
                             />
                         ) : (
                             <select
+                                id="jurnal-mapel"
                                 value={form.mapel}
                                 onChange={(e) => setForm({ ...form, mapel: e.target.value })}
                                 className="input-field cursor-pointer"
@@ -330,10 +347,14 @@ export function JurnalModal({
                 </div>
 
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                    <label
+                        htmlFor="jurnal-materi"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                    >
                         Materi Ajar / Tujuan Pembelajaran
                     </label>
                     <textarea
+                        id="jurnal-materi"
                         value={form.materi}
                         onChange={(e) => setForm({ ...form, materi: e.target.value })}
                         placeholder="Tuliskan materi pokok atau capaian pembelajaran yang diajarkan..."
@@ -349,10 +370,14 @@ export function JurnalModal({
                     </span>
                     <div className="grid grid-cols-3 gap-3">
                         <div>
-                            <label className="block text-[11px] font-semibold text-amber-800 mb-1">
+                            <label
+                                htmlFor="jurnal-sakit"
+                                className="block text-[11px] font-semibold text-amber-800 mb-1"
+                            >
                                 Sakit (S)
                             </label>
                             <input
+                                id="jurnal-sakit"
                                 type="number"
                                 min={0}
                                 value={form.jmlSakit}
@@ -366,10 +391,14 @@ export function JurnalModal({
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-semibold text-sky-800 mb-1">
+                            <label
+                                htmlFor="jurnal-izin"
+                                className="block text-[11px] font-semibold text-sky-800 mb-1"
+                            >
                                 Izin (I)
                             </label>
                             <input
+                                id="jurnal-izin"
                                 type="number"
                                 min={0}
                                 value={form.jmlIzin}
@@ -383,10 +412,14 @@ export function JurnalModal({
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-semibold text-rose-800 mb-1">
+                            <label
+                                htmlFor="jurnal-alpha"
+                                className="block text-[11px] font-semibold text-rose-800 mb-1"
+                            >
                                 Alpha (A)
                             </label>
                             <input
+                                id="jurnal-alpha"
                                 type="number"
                                 min={0}
                                 value={form.jmlAlpha}
@@ -402,10 +435,14 @@ export function JurnalModal({
                     </div>
 
                     <div>
-                        <label className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="jurnal-absen"
+                            className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Rincian Nama Siswa Tidak Hadir (Otomatis dari Presensi)
                         </label>
                         <input
+                            id="jurnal-absen"
                             type="text"
                             value={form.siswaAbsen}
                             onChange={(e) => setForm({ ...form, siswaAbsen: e.target.value })}
@@ -436,12 +473,16 @@ export function JurnalModal({
 
                 <div>
                     <div className="flex justify-between items-center mb-1">
-                        <label className="text-xs font-semibold text-[var(--ink-secondary)]">
+                        <label
+                            htmlFor="jurnal-catatan"
+                            className="text-xs font-semibold text-[var(--ink-secondary)]"
+                        >
                             Refleksi KBM / Catatan Tindak Lanjut
                         </label>
                         <span className="text-[10px] text-[var(--ink-muted)]">Template cepat:</span>
                     </div>
                     <input
+                        id="jurnal-catatan"
                         type="text"
                         value={form.catatan}
                         onChange={(e) => setForm({ ...form, catatan: e.target.value })}
@@ -463,10 +504,14 @@ export function JurnalModal({
                 </div>
 
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                    <label
+                        htmlFor="jurnal-paraf"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                    >
                         Paraf Guru
                     </label>
                     <input
+                        id="jurnal-paraf"
                         type="text"
                         value={form.paraf}
                         onChange={(e) => setForm({ ...form, paraf: e.target.value })}

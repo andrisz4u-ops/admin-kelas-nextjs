@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
 import { hasActiveSession } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = 'force-dynamic'
 
@@ -44,19 +45,17 @@ export async function GET(request: NextRequest) {
             const attendance = await prisma.absensiGuru.findMany({
                 where: {
                     tanggal: dateObj
+                },
+                include: {
+                    user: {
+                        select: { name: true }
+                    }
                 }
-            })
-
-            // Get user names
-            const userIds = attendance.map(a => a.userId)
-            const users = await prisma.user.findMany({
-                where: { id: { in: userIds } },
-                select: { id: true, name: true }
             })
 
             const result = attendance.map(a => ({
                 userId: a.userId,
-                userName: users.find(u => u.id === a.userId)?.name || "",
+                userName: a.user?.name || "",
                 status: a.status || "H",
                 keterangan: a.keterangan || "",
                 waktuDatang: a.waktuDatang || "",
@@ -72,7 +71,7 @@ export async function GET(request: NextRequest) {
             if (!MONTH_RE.test(bulan)) {
                 return NextResponse.json({ error: "Format bulan harus YYYY-MM" }, { status: 400 })
             }
-            // Monthly recap
+            // Monthly recap — omit raw base64 signature blobs (ttdDatang/ttdPulang) to prevent payload explosion
             const [year, month] = bulan.split("-").map(Number)
             const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0))
             const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
@@ -82,6 +81,22 @@ export async function GET(request: NextRequest) {
                     tanggal: {
                         gte: startDate,
                         lte: endDate
+                    }
+                },
+                select: {
+                    id: true,
+                    userId: true,
+                    tanggal: true,
+                    status: true,
+                    keterangan: true,
+                    waktuDatang: true,
+                    waktuPulang: true,
+                    user: {
+                        select: {
+                            name: true,
+                            nip: true,
+                            role: true,
+                        }
                     }
                 }
             })
@@ -138,6 +153,23 @@ export async function POST(request: NextRequest) {
             }
         }
 
+        // Verify submitted userIds exist and are active before writing
+        const uniqueUserIds = Array.from(
+            new Set(attendance.map((att: { userId: string }) => att.userId))
+        )
+        const activeUsers = await prisma.user.findMany({
+            where: { id: { in: uniqueUserIds }, isActive: true },
+            select: { id: true },
+        })
+        const validUserIdSet = new Set(activeUsers.map((u) => u.id))
+        const unknownUserIds = uniqueUserIds.filter((id) => !validUserIdSet.has(id))
+        if (unknownUserIds.length > 0) {
+            return NextResponse.json(
+                { error: `Terdapat ${unknownUserIds.length} userId guru tidak ditemukan atau tidak aktif.` },
+                { status: 400 }
+            )
+        }
+
         const dateObj = parseToUTCMidnight(tanggal)
 
         // Batch execution with prisma.$transaction
@@ -171,6 +203,14 @@ export async function POST(request: NextRequest) {
                 })
             })
         )
+
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Menyimpan absensi guru tanggal ${tanggal} (${attendance.length} entri)`,
+            metadata: { tanggal, count: attendance.length },
+            ipAddress: extractRequestIp(request.headers),
+        })
 
         return NextResponse.json({ success: true, count: attendance.length })
     } catch (error) {

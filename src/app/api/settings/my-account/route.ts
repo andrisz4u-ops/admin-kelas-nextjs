@@ -4,7 +4,8 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
 import { validateProfilePhotoUrl, hasActiveSession } from "@/lib/security"
-import { rateLimit } from "@/lib/rateLimit"
+import { rateLimitDistributed } from "@/lib/rateLimit"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = 'force-dynamic'
 
@@ -50,10 +51,7 @@ export async function POST(request: NextRequest) {
         }
 
         // Rate limit account/password updates per user (10 attempts per 5 minutes)
-        const rl = rateLimit(`my-account:${session.user.id}`, {
-            intervalMs: 5 * 60 * 1000,
-            maxRequests: 10,
-        })
+        const rl = await rateLimitDistributed(`my-account:${session.user.id}`, 10, 5 * 60 * 1000)
         if (!rl.success) {
             return NextResponse.json(
                 { error: "Terlalu banyak percobaan pembaruan akun. Coba lagi beberapa menit lagi." },
@@ -144,6 +142,14 @@ export async function POST(request: NextRequest) {
                 fotoProfilUrl: true,
                 tokenVersion: true,
             }
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Memperbarui profil akun sendiri (${updatedUser.username})${updateData.password ? " termasuk penggantian password" : ""}`,
+            metadata: { fields: Object.keys(updateData).filter((k) => k !== "password") },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json({ success: true, message: "Akun berhasil diperbarui", user: updatedUser })

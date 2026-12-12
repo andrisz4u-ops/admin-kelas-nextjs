@@ -301,7 +301,7 @@ function renderDailyWorksheet(
                 hadir,
                 tdkHadir > 0 ? tdkHadir : "-",
                 sanitizeExcelCell(ketText),
-                sanitizeExcelCell(item.paraf || "✓")
+                sanitizeExcelCell(item.paraf || "")
             ]
         } else {
             row.values = [
@@ -316,7 +316,7 @@ function renderDailyWorksheet(
                 hadir,
                 tdkHadir > 0 ? tdkHadir : "-",
                 sanitizeExcelCell(ketText),
-                sanitizeExcelCell(item.paraf || "✓")
+                sanitizeExcelCell(item.paraf || "")
             ]
         }
 

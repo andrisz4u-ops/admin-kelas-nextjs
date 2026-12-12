@@ -35,6 +35,8 @@ interface Overview {
     totalTidakHadir: number
     totalJurnal: number
     date: string
+    isHoliday?: boolean
+    holidayReason?: string | null
 }
 
 export default function PrincipalDashboard() {
@@ -58,7 +60,14 @@ export default function PrincipalDashboard() {
             const overviewRes = await fetch("/api/principal/overview", { cache: "no-store" })
             if (overviewRes.ok) {
                 const data = await overviewRes.json()
-                setOverview(data.overview || null)
+                const mergedOverview: Overview | null = data.overview
+                    ? {
+                          ...data.overview,
+                          isHoliday: data.isHoliday ?? data.overview.isHoliday ?? false,
+                          holidayReason: data.holidayReason ?? data.overview.holidayReason ?? null,
+                      }
+                    : null
+                setOverview(mergedOverview)
                 setClassSummary(Array.isArray(data.classSummary) ? data.classSummary : [])
             } else {
                 toast.error("Gagal memuat data monitoring sekolah")
@@ -107,9 +116,14 @@ export default function PrincipalDashboard() {
             ? Math.min(100, Math.round((overview.totalHadir / overview.totalStudents) * 100))
             : null
 
-    const unmarkedClasses = classSummary.filter(
-        (c) => c.totalSiswa > 0 && c.hadir + c.sakit + c.izin + c.alpha === 0
-    )
+    const isHoliday = Boolean(overview?.isHoliday)
+    const holidayReason = overview?.holidayReason || null
+
+    const unmarkedClasses = isHoliday
+        ? []
+        : classSummary.filter(
+              (c) => c.totalSiswa > 0 && c.hadir + c.sakit + c.izin + c.alpha === 0
+          )
     const belowKkmClasses = classSummary.filter(
         (c) => c.rataRataNilai > 0 && c.rataRataNilai < kkm
     )
@@ -224,6 +238,30 @@ export default function PrincipalDashboard() {
                         />
                     </div>
 
+                    {/* Holiday Informational Banner */}
+                    {isHoliday && (
+                        <div
+                            role="status"
+                            className="rounded-[14px] border border-sky-200/90 bg-sky-50/80 px-4 py-3.5 flex items-start gap-3 text-sm text-sky-900"
+                        >
+                            <span className="w-7 h-7 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                </svg>
+                            </span>
+                            <div className="min-w-0">
+                                <p className="font-semibold text-xs sm:text-sm">
+                                    Hari Libur / Akhir Pekan — tidak ada jadwal presensi KBM hari ini
+                                </p>
+                                {holidayReason && (
+                                    <p className="text-xs text-sky-800/90 mt-0.5">
+                                        Keterangan: {holidayReason}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
                     {/* Early Warning Supervisi */}
                     {hasWarnings ? (
                         <section
@@ -290,7 +328,7 @@ export default function PrincipalDashboard() {
                                 )}
                             </div>
                         </section>
-                    ) : classSummary.length > 0 ? (
+                    ) : !isHoliday && classSummary.length > 0 ? (
                         <div className="rounded-[14px] border border-teal-200/90 bg-teal-50/70 px-4 py-3 flex items-center gap-3 text-sm text-teal-900">
                             <span className="w-6 h-6 rounded-full bg-teal-600 text-white flex items-center justify-center shrink-0">
                                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
@@ -326,7 +364,7 @@ export default function PrincipalDashboard() {
                         ) : (
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                 {classSummary.map((cls) => (
-                                    <ClassCard key={cls.kelas} data={cls} kkm={kkm} />
+                                    <ClassCard key={cls.kelas} data={cls} kkm={kkm} isHoliday={isHoliday} />
                                 ))}
                             </div>
                         )}
@@ -339,7 +377,7 @@ export default function PrincipalDashboard() {
                                 title="Perbandingan Kehadiran Hari Ini"
                                 description="Persentase siswa hadir terhadap total siswa per kelas."
                                 footer={
-                                    <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
                                         <span className="inline-flex items-center gap-2">
                                             <span className="w-2.5 h-2.5 rounded-sm bg-teal-600" />
                                             Kehadiran &ge; 90%
@@ -399,7 +437,7 @@ export default function PrincipalDashboard() {
                                 title="Rata-rata Nilai Per Kelas"
                                 description={`Perbandingan capaian akademik kelas terhadap batas KKM ${kkm}.`}
                                 footer={
-                                    <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
                                         <span className="inline-flex items-center gap-2">
                                             <span className="w-2.5 h-2.5 rounded-sm bg-[var(--brand-primary)]" />
                                             Tuntas (&ge; KKM {kkm})
@@ -415,48 +453,68 @@ export default function PrincipalDashboard() {
                                     </div>
                                 }
                             >
-                                <div className="relative flex items-end gap-3 sm:gap-4 h-52 pt-4">
-                                    {/* KKM Reference Line */}
-                                    <div
-                                        className="absolute left-0 right-0 border-t-2 border-dashed border-amber-500/70 pointer-events-none z-10"
-                                        style={{ bottom: `${28 + Math.round((Math.min(kkm, 100) / 100) * 136)}px` }}
-                                        aria-hidden="true"
-                                    >
-                                        <span className="absolute right-0 -top-4 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                                            KKM {kkm}
-                                        </span>
+                                <div className="pt-4">
+                                    {/* Top Value Row */}
+                                    <div className="flex items-center gap-3 sm:gap-4 mb-2">
+                                        {classSummary.map((cls) => (
+                                            <span
+                                                key={cls.kelas}
+                                                className="flex-1 text-center text-xs font-bold font-mono tabular-nums text-[var(--ink-primary)] min-w-0"
+                                            >
+                                                {cls.rataRataNilai || "—"}
+                                            </span>
+                                        ))}
                                     </div>
 
-                                    {classSummary.map((cls) => {
-                                        const score = Math.min(cls.rataRataNilai, 100)
-                                        const barColor =
-                                            cls.rataRataNilai === 0
-                                                ? "bg-slate-300"
-                                                : cls.rataRataNilai >= kkm
-                                                    ? "bg-[var(--brand-primary)]"
-                                                    : "bg-rose-500"
+                                    {/* Exact 136px Plot-Area Wrapper */}
+                                    <div className="relative h-[136px] flex items-end gap-3 sm:gap-4">
+                                        {/* KKM Reference Line */}
+                                        <div
+                                            className="absolute left-0 right-0 border-t-2 border-dashed border-amber-500/80 pointer-events-none z-10"
+                                            style={{ bottom: `${Math.min(kkm, 100)}%` }}
+                                            aria-hidden="true"
+                                        >
+                                            <span className="absolute right-0 -top-4 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                                KKM {kkm}
+                                            </span>
+                                        </div>
 
-                                        return (
-                                            <div key={cls.kelas} className="flex-1 flex flex-col items-center gap-2 min-w-0">
-                                                <span className="text-xs font-bold font-mono tabular-nums text-[var(--ink-primary)]">
-                                                    {cls.rataRataNilai || "—"}
-                                                </span>
-                                                <div
-                                                    className="w-full max-w-[44px] bg-slate-100 border border-[var(--border-subtle)] rounded-t-lg relative overflow-hidden"
-                                                    style={{ height: "136px" }}
-                                                    title={`Kelas ${cls.kelas}: Rata-rata ${cls.rataRataNilai || "-"}`}
-                                                >
+                                        {classSummary.map((cls) => {
+                                            const score = Math.min(cls.rataRataNilai, 100)
+                                            const barColor =
+                                                cls.rataRataNilai === 0
+                                                    ? "bg-slate-300"
+                                                    : cls.rataRataNilai >= kkm
+                                                        ? "bg-[var(--brand-primary)]"
+                                                        : "bg-rose-500"
+
+                                            return (
+                                                <div key={cls.kelas} className="flex-1 h-full flex items-end justify-center min-w-0">
                                                     <div
-                                                        className={`absolute bottom-0 inset-x-0 rounded-t-md transition-all duration-300 ${barColor}`}
-                                                        style={{ height: `${score}%` }}
-                                                    />
+                                                        className="w-full max-w-[44px] h-full bg-slate-100 border border-[var(--border-subtle)] rounded-t-lg relative overflow-hidden"
+                                                        title={`Kelas ${cls.kelas}: Rata-rata ${cls.rataRataNilai || "-"}`}
+                                                    >
+                                                        <div
+                                                            className={`absolute bottom-0 inset-x-0 rounded-t-md transition-all duration-300 ${barColor}`}
+                                                            style={{ height: `${score}%` }}
+                                                        />
+                                                    </div>
                                                 </div>
-                                                <span className="text-xs font-medium text-[var(--ink-muted)] truncate">
-                                                    Kls {cls.kelas}
-                                                </span>
-                                            </div>
-                                        )
-                                    })}
+                                            )
+                                        })}
+                                    </div>
+
+                                    {/* Bottom Class Label Row */}
+                                    <div className="flex items-center gap-3 sm:gap-4 mt-2">
+                                        {classSummary.map((cls) => (
+                                            <span
+                                                key={cls.kelas}
+                                                className="flex-1 text-center text-xs font-medium text-[var(--ink-muted)] truncate min-w-0"
+                                            >
+                                                Kls {cls.kelas}
+                                            </span>
+                                        ))}
+                                    </div>
                                 </div>
                             </SectionCard>
                         </div>
@@ -467,7 +525,7 @@ export default function PrincipalDashboard() {
     )
 }
 
-function ClassCard({ data, kkm }: { data: ClassSummary; kkm: number }) {
+function ClassCard({ data, kkm, isHoliday = false }: { data: ClassSummary; kkm: number; isHoliday?: boolean }) {
     const totalRecorded = data.hadir + data.sakit + data.izin + data.alpha
     const attendancePercentage =
         data.totalSiswa > 0
@@ -516,8 +574,12 @@ function ClassCard({ data, kkm }: { data: ClassSummary; kkm: number }) {
                             </p>
                         </div>
                     </div>
-                    <StatusBadge tone={attendanceTone} dot size="xs">
-                        {totalRecorded === 0 ? "Belum diisi" : `${attendancePercentage}% hadir`}
+                    <StatusBadge tone={isHoliday && totalRecorded === 0 ? "info" : attendanceTone} dot size="xs">
+                        {totalRecorded === 0
+                            ? isHoliday
+                                ? "Hari Libur"
+                                : "Belum diisi"
+                            : `${attendancePercentage}% hadir`}
                     </StatusBadge>
                 </div>
 

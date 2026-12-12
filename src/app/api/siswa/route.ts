@@ -3,6 +3,15 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { siswaService } from "@/services/siswaService"
 import { hasActiveSession } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
+
+function stripStudentPii<T extends { alamat?: string | null; namaOrtu?: string | null; noHp?: string | null }>(student: T) {
+    const { alamat: _alamat, namaOrtu: _namaOrtu, noHp: _noHp, ...safe } = student
+    void _alamat
+    void _namaOrtu
+    void _noHp
+    return safe
+}
 
 // GET all students for a class
 export async function GET(request: NextRequest) {
@@ -16,11 +25,16 @@ export async function GET(request: NextRequest) {
         const kelasParam = searchParams.get("kelas")
         const statusParam = searchParams.get("status") || "aktif" // default: hanya aktif
         const tahunLulusParam = searchParams.get("tahunLulus") || undefined
+        const tahunAjaranParam = searchParams.get("tahunAjaran")?.trim() || undefined
         const search = searchParams.get("search") || undefined
         const rawPage = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : undefined
         const rawLimit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : undefined
         const page = rawPage && !Number.isNaN(rawPage) && rawPage >= 1 ? rawPage : undefined
         const limit = rawLimit && !Number.isNaN(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 200) : undefined
+
+        if (tahunAjaranParam && !/^\d{4}\/\d{4}$/.test(tahunAjaranParam)) {
+            return NextResponse.json({ error: "Format tahunAjaran harus YYYY/YYYY" }, { status: 400 })
+        }
 
         let requestedKelas = kelasParam ? parseInt(kelasParam, 10) : undefined
         if (requestedKelas !== undefined && (Number.isNaN(requestedKelas) || requestedKelas < 1 || requestedKelas > 6)) {
@@ -54,10 +68,21 @@ export async function GET(request: NextRequest) {
             kelas: requestedKelas,
             status: effectiveStatus,
             tahunLulus: tahunLulusParam,
+            tahunAjaran: tahunAjaranParam,
             search,
             page,
             limit,
         })
+
+        if (session.user.role === "guru_mapel") {
+            if (Array.isArray(siswa)) {
+                return NextResponse.json(siswa.map(stripStudentPii))
+            }
+            return NextResponse.json({
+                ...siswa,
+                data: siswa.data.map(stripStudentPii),
+            })
+        }
 
         return NextResponse.json(siswa)
     } catch (error) {
@@ -98,6 +123,14 @@ export async function POST(request: NextRequest) {
             alamat,
             namaOrtu,
             noHp,
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "CREATE",
+            details: `Menambahkan siswa baru: ${siswa.nama} (NIS: ${siswa.nis}, Kelas ${siswa.kelas})`,
+            metadata: { siswaId: siswa.id, nis: siswa.nis, kelas: siswa.kelas },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json(siswa, { status: 201 })

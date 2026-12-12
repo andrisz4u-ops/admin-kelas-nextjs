@@ -4,6 +4,7 @@ import React, { useState, useRef } from "react"
 import toast from "react-hot-toast"
 import { MyAccount } from "./types"
 import { Field } from "./SharedUI"
+import { useUnsavedChanges } from "@/lib/useUnsavedChanges"
 import { SectionCard, Button, StatusBadge, ConfirmDialog } from "@/components/ui"
 
 interface MyAccountSectionProps {
@@ -81,6 +82,17 @@ export function MyAccountSection({
     const [showConfirmPw, setShowConfirmPw] = useState(false)
     const [confirmDeletePhoto, setConfirmDeletePhoto] = useState(false)
     const fileInputRef = useRef<HTMLInputElement>(null)
+    const savedProfileRef = useRef<{ name: string; username: string }>({
+        name: myAccount.name,
+        username: myAccount.username,
+    })
+
+    const isDirty =
+        myAccount.name !== savedProfileRef.current.name ||
+        (isAdmin && myAccount.username !== savedProfileRef.current.username) ||
+        Boolean(myAccount.currentPassword || myAccount.newPassword || myAccount.confirmPassword)
+
+    useUnsavedChanges(isDirty)
 
     const handleFotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0]
@@ -186,6 +198,10 @@ export function MyAccountSection({
             })
             const result = await res.json().catch(() => ({}))
             if (res.ok) {
+                savedProfileRef.current = {
+                    name: myAccount.name,
+                    username: myAccount.username,
+                }
                 toast.success("Akun berhasil diperbarui!")
                 setMyAccount((prev) => ({
                     ...prev,
@@ -342,11 +358,12 @@ export function MyAccountSection({
 
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             <div>
-                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                <label htmlFor="account-current-password" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                                     Password Lama
                                 </label>
                                 <div className="relative">
                                     <input
+                                        id="account-current-password"
                                         type={showCurrentPw ? "text" : "password"}
                                         value={myAccount.currentPassword}
                                         onChange={(e) => setMyAccount((prev) => ({ ...prev, currentPassword: e.target.value }))}
@@ -365,11 +382,12 @@ export function MyAccountSection({
                             </div>
 
                             <div>
-                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                <label htmlFor="account-new-password" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                                     Password Baru (min. 6 karakter)
                                 </label>
                                 <div className="relative">
                                     <input
+                                        id="account-new-password"
                                         type={showNewPw ? "text" : "password"}
                                         value={myAccount.newPassword}
                                         onChange={(e) => setMyAccount((prev) => ({ ...prev, newPassword: e.target.value }))}
@@ -388,11 +406,12 @@ export function MyAccountSection({
                             </div>
 
                             <div>
-                                <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                <label htmlFor="account-confirm-password" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                                     Konfirmasi Password
                                 </label>
                                 <div className="relative">
                                     <input
+                                        id="account-confirm-password"
                                         type={showConfirmPw ? "text" : "password"}
                                         value={myAccount.confirmPassword}
                                         onChange={(e) => setMyAccount((prev) => ({ ...prev, confirmPassword: e.target.value }))}

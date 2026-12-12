@@ -4,6 +4,37 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { Prisma } from "@prisma/client"
 import { hasActiveSession } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
+
+async function enrichBooksWithStock<T extends { id: string; jumlahCopy: number }>(books: T[]) {
+    const borrowedMap = new Map<string, number>()
+
+    if (books.length > 0 && typeof prisma.peminjamanBuku?.groupBy === "function") {
+        const ids = books.map((b) => b.id)
+        const grouped = await prisma.peminjamanBuku.groupBy({
+            by: ["bukuId"],
+            where: {
+                status: "dipinjam",
+                bukuId: { in: ids },
+            },
+            _sum: { jumlah: true },
+        })
+        if (Array.isArray(grouped)) {
+            for (const row of grouped) {
+                borrowedMap.set(row.bukuId, row._sum?.jumlah ?? 0)
+            }
+        }
+    }
+
+    return books.map((b) => {
+        const sedangDipinjam = borrowedMap.get(b.id) ?? 0
+        return {
+            ...b,
+            sedangDipinjam,
+            tersedia: Math.max(0, b.jumlahCopy - sedangDipinjam),
+        }
+    })
+}
 
 // GET - List buku with optional search & pagination
 export async function GET(request: Request) {
@@ -43,7 +74,7 @@ export async function GET(request: Request) {
             const limit = Number.isNaN(rawLimit) ? 20 : Math.min(200, Math.max(1, rawLimit))
             const skip = (page - 1) * limit
 
-            const [total, data] = await Promise.all([
+            const [total, rawData] = await Promise.all([
                 prisma.buku.count({ where }),
                 prisma.buku.findMany({
                     where,
@@ -52,6 +83,8 @@ export async function GET(request: Request) {
                     take: limit,
                 }),
             ])
+
+            const data = await enrichBooksWithStock(rawData)
 
             return NextResponse.json({
                 data,
@@ -62,10 +95,12 @@ export async function GET(request: Request) {
             })
         }
 
-        const buku = await prisma.buku.findMany({
+        const rawBuku = await prisma.buku.findMany({
             where,
             orderBy: { judul: "asc" }
         })
+
+        const buku = await enrichBooksWithStock(rawBuku)
 
         return NextResponse.json(buku)
     } catch (error) {
@@ -130,6 +165,14 @@ export async function POST(request: Request) {
                 jumlahCopy: parsedCopy,
                 lokasi: lokasi ? String(lokasi).trim() : null
             }
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "CREATE",
+            details: `Menambahkan buku: ${buku.judul} (${buku.penulis})`,
+            metadata: { bukuId: buku.id, isbn: buku.isbn },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json(buku, { status: 201 })

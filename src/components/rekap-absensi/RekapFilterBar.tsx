@@ -20,6 +20,7 @@ interface RekapFilterBarProps {
     tahunAjaran: string
     setTahunAjaran: (ta: string) => void
     onExport: () => void
+    onPrint?: () => void
 }
 
 export function RekapFilterBar({
@@ -37,11 +38,17 @@ export function RekapFilterBar({
     tahunAjaran,
     setTahunAjaran,
     onExport,
+    onPrint,
 }: RekapFilterBarProps) {
     const yearOptions = React.useMemo(() => getAcademicYearOptions(tahunAjaran), [tahunAjaran])
 
+    const syncAcademicYearForMonth = (nextMonth: number, nextYear: number) => {
+        const computedTa = nextMonth >= 6 ? `${nextYear}/${nextYear + 1}` : `${nextYear - 1}/${nextYear}`
+        setTahunAjaran(computedTa)
+    }
+
     return (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 no-print">
             {/* Class selector */}
             <SelectKelas
                 value={kelas}
@@ -82,7 +89,11 @@ export function RekapFilterBar({
                     <select
                         aria-label="Pilih bulan"
                         value={month}
-                        onChange={(e) => setMonth(Number(e.target.value))}
+                        onChange={(e) => {
+                            const nextMonth = Number(e.target.value)
+                            setMonth(nextMonth)
+                            syncAcademicYearForMonth(nextMonth, year)
+                        }}
                         className="input-field !w-auto h-[38px] font-medium cursor-pointer"
                     >
                         {MONTH_NAMES.map((m, i) => (
@@ -94,7 +105,11 @@ export function RekapFilterBar({
                     <select
                         aria-label="Pilih tahun"
                         value={year}
-                        onChange={(e) => setYear(Number(e.target.value))}
+                        onChange={(e) => {
+                            const nextYear = Number(e.target.value)
+                            setYear(nextYear)
+                            syncAcademicYearForMonth(month, nextYear)
+                        }}
                         className="input-field !w-auto h-[38px] font-mono tabular-nums font-medium cursor-pointer"
                     >
                         {Array.from(
@@ -142,11 +157,31 @@ export function RekapFilterBar({
                 </>
             )}
 
+            {/* Print button */}
+            {onPrint && (
+                <Button
+                    onClick={onPrint}
+                    variant="outline"
+                    size="md"
+                    className="no-print"
+                    icon={
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="6 9 6 2 18 2 18 9" />
+                            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                            <rect x="6" y="14" width="12" height="8" />
+                        </svg>
+                    }
+                >
+                    Cetak
+                </Button>
+            )}
+
             {/* Export button */}
             <Button
                 onClick={onExport}
                 variant="success"
                 size="md"
+                className="no-print"
                 icon={
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />

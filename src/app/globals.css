@@ -10,13 +10,15 @@
   --ink-primary: #0f172a;
   --ink-secondary: #334155;
   --ink-muted: #526075;
-  --ink-subtle: #64748b;
+  --ink-subtle: #5b6778;
 
   /* Institutional Brand — Deep Tut Wuri Cerulean */
   --brand-primary: #1b4965;
   --brand-primary-hover: #14384e;
   --brand-primary-active: #0f2b3d;
   --brand-soft: #ebf3f8;
+  --brand-soft-hover: #dceaf3;
+  --brand-border: #c9ddea;
   --brand-ring: rgba(27, 73, 101, 0.22);
 
   /* Accent & Semantic Statuses */
@@ -178,17 +180,19 @@
   /* Reusable Input & Table Conventions */
   .input-field {
     width: 100%;
+    min-height: 38px;
     background: var(--surface-card);
     border: 1px solid var(--border-strong);
     border-radius: 10px;
-    padding: 0.5625rem 0.875rem;
+    padding: 0.5rem 0.875rem;
     font-size: 0.875rem;
+    line-height: 1.25rem;
     color: var(--ink-primary);
     transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
   }
 
   .input-field::placeholder {
-    color: #94a3b8;
+    color: #64748b;
   }
 
   .input-field:hover:not(:disabled) {
@@ -320,5 +324,27 @@
 
   .no-print {
     display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  /* Prevent clipped scroll tables and drop shadows when printing standard pages */
+  .print-expand,
+  .surface-card,
+  .turbo-card {
+    box-shadow: none !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  .table-ledger thead th {
+    position: static !important;
+  }
+
+  .table-ledger th,
+  .table-ledger td {
+    position: static !important;
   }
 }

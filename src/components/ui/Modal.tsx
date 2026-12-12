@@ -1,6 +1,7 @@
 "use client"
 
-import React, { useEffect } from "react"
+import React, { useId, useRef } from "react"
+import { useDialogA11y } from "@/lib/useDialogA11y"
 
 export interface ModalProps {
     isOpen: boolean
@@ -21,16 +22,11 @@ export function Modal({
     maxWidth = "lg",
     showCloseButton = true,
 }: ModalProps) {
-    useEffect(() => {
-        if (!isOpen) return
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                onClose()
-            }
-        }
-        window.addEventListener("keydown", handleKeyDown)
-        return () => window.removeEventListener("keydown", handleKeyDown)
-    }, [isOpen, onClose])
+    const dialogRef = useRef<HTMLDivElement>(null)
+    const titleId = useId()
+    const descId = useId()
+
+    useDialogA11y(isOpen, dialogRef, onClose)
 
     if (!isOpen) return null
 
@@ -45,9 +41,11 @@ export function Modal({
 
     return (
         <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+            className="fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
             role="dialog"
             aria-modal="true"
+            aria-labelledby={title ? titleId : undefined}
+            aria-describedby={description ? descId : undefined}
         >
             {/* Backdrop */}
             <div
@@ -58,18 +56,20 @@ export function Modal({
 
             {/* Modal Dialog Content */}
             <div
-                className={`relative w-full ${maxWidthStyles[maxWidth]} bg-white rounded-2xl border border-[var(--border-subtle)] shadow-[var(--shadow-modal)] z-10 overflow-hidden my-auto`}
+                ref={dialogRef}
+                tabIndex={-1}
+                className={`relative w-full ${maxWidthStyles[maxWidth]} bg-white rounded-2xl border border-[var(--border-subtle)] shadow-[var(--shadow-modal)] z-10 overflow-hidden my-auto focus:outline-none`}
             >
                 {(title || showCloseButton) && (
-                    <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[var(--border-subtle)] bg-slate-50/60">
+                    <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 border-b border-[var(--border-subtle)] bg-slate-50/60">
                         <div className="min-w-0">
                             {title && (
-                                <h3 className="font-display text-lg font-bold text-[var(--ink-primary)] tracking-tight">
+                                <h3 id={titleId} className="font-display text-lg font-bold text-[var(--ink-primary)] tracking-tight">
                                     {title}
                                 </h3>
                             )}
                             {description && (
-                                <p className="text-xs text-[var(--ink-muted)] mt-0.5 leading-relaxed">
+                                <p id={descId} className="text-xs text-[var(--ink-muted)] mt-0.5 leading-relaxed">
                                     {description}
                                 </p>
                             )}
@@ -79,7 +79,7 @@ export function Modal({
                                 type="button"
                                 onClick={onClose}
                                 aria-label="Tutup dialog"
-                                className="p-1.5 -mr-1 text-slate-400 hover:text-[var(--ink-primary)] hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0"
+                                className="min-w-[40px] min-h-[40px] sm:min-w-[34px] sm:min-h-[34px] inline-flex items-center justify-center -mr-1.5 -mt-1 text-slate-500 hover:text-[var(--ink-primary)] hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0"
                             >
                                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -88,7 +88,7 @@ export function Modal({
                         )}
                     </div>
                 )}
-                <div className="p-6 max-h-[82vh] overflow-y-auto">{children}</div>
+                <div className="p-5 sm:p-6 max-h-[82vh] overflow-y-auto">{children}</div>
             </div>
         </div>
     )

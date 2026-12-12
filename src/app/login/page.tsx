@@ -5,8 +5,6 @@ import { signIn } from "next-auth/react"
 import toast from "react-hot-toast"
 import { Button } from "@/components/ui"
 
-export const dynamic = "force-dynamic"
-
 interface SchoolPublicInfo {
     namaSekolah: string
     logoSekolahUrl: string
@@ -66,7 +64,6 @@ export default function LoginPage() {
                         ? "Username atau password tidak sesuai. Periksa kembali lalu coba lagi."
                         : res.error
                 setErrorMessage(msg)
-                toast.error(msg)
             } else {
                 toast.success("Berhasil masuk")
                 let targetUrl = "/dashboard"
@@ -83,7 +80,6 @@ export default function LoginPage() {
         } catch {
             const msg = "Tidak dapat terhubung ke server. Periksa koneksi lalu coba lagi."
             setErrorMessage(msg)
-            toast.error(msg)
         } finally {
             setLoading(false)
         }
@@ -318,13 +314,13 @@ export default function LoginPage() {
                                             placeholder="Masukkan password"
                                             required
                                             disabled={loading}
-                                            className="input-field py-2.5 pr-11"
+                                            className="input-field py-2.5 pr-12"
                                         />
                                         <button
                                             type="button"
                                             onClick={() => setShowPassword((prev) => !prev)}
                                             aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
-                                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-[var(--ink-primary)] rounded-lg transition-colors cursor-pointer"
+                                            className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-[var(--ink-primary)] rounded-lg transition-colors cursor-pointer"
                                         >
                                             {showPassword ? (
                                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

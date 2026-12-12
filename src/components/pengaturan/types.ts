@@ -11,6 +11,9 @@ export interface SchoolSettings {
     tahunAjaran: string
     semesterAktif: number
     kkm?: number
+    bobotFormatif?: number
+    bobotSts?: number
+    bobotSas?: number
 }
 
 export interface MyAccount {
@@ -38,8 +41,26 @@ export interface DbInfo {
     }
 }
 
+export interface KenaikanStudentBrief {
+    id: string
+    nis: string
+    nama: string
+    kelas: number
+}
+
+export interface KenaikanRollbackInfo {
+    available: boolean
+    logId?: string
+    executedAt?: string
+    fromYear?: string
+    toYear?: string
+    expiresAt?: string
+}
+
 export interface KenaikanPreview {
     perKelas: Record<number, number>
     tahunAjaranSekarang: string
     tahunAjaranBaru: string
+    studentsByKelas?: Record<number, KenaikanStudentBrief[]>
+    rollback?: KenaikanRollbackInfo
 }

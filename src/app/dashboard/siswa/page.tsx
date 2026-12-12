@@ -597,6 +597,7 @@ export default function SiswaPage() {
                         </svg>
                         <input
                             type="text"
+                            aria-label="Cari siswa berdasarkan nama atau NIS"
                             placeholder={showAlumni ? "Cari nama, NIS, atau orang tua alumni..." : "Cari nama, NIS, atau nama orang tua..."}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
@@ -619,10 +620,11 @@ export default function SiswaPage() {
                     <div className="flex flex-wrap items-center gap-2.5">
                         {showAlumni ? (
                             <div className="inline-flex items-center gap-2">
-                                <label className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider shrink-0">
+                                <label htmlFor="alumni-tahun-filter" className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider shrink-0">
                                     Angkatan
                                 </label>
                                 <select
+                                    id="alumni-tahun-filter"
                                     value={alumniTahunFilter}
                                     onChange={(e) => setAlumniTahunFilter(e.target.value)}
                                     className="input-field w-auto min-w-[160px] font-semibold cursor-pointer"
@@ -796,7 +798,7 @@ export default function SiswaPage() {
                                                             Aktifkan
                                                         </Button>
                                                     )}
-                                                    {activeTab === "aktif" && (
+                                                    {(activeTab === "aktif" || isAdmin) && (
                                                         <button
                                                             type="button"
                                                             onClick={() => {
@@ -987,6 +989,8 @@ function SiswaModal({
         alamat: "",
         namaOrtu: "",
         noHp: "",
+        kelas,
+        status: "aktif",
     })
     const [loading, setLoading] = useState(false)
 
@@ -999,8 +1003,10 @@ function SiswaModal({
             alamat: siswa?.alamat || "",
             namaOrtu: siswa?.namaOrtu || "",
             noHp: siswa?.noHp || "",
+            kelas: siswa?.kelas ?? kelas,
+            status: siswa?.status || "aktif",
         })
-    }, [isOpen, siswa])
+    }, [isOpen, siswa, kelas])
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
@@ -1009,10 +1015,30 @@ function SiswaModal({
         try {
             const url = siswa ? `/api/siswa/${siswa.id}` : "/api/siswa"
             const method = siswa ? "PUT" : "POST"
+            const payload = siswa && isAdmin
+                ? {
+                      nis: form.nis,
+                      nama: form.nama,
+                      jenisKelamin: form.jenisKelamin,
+                      alamat: form.alamat,
+                      namaOrtu: form.namaOrtu,
+                      noHp: form.noHp,
+                      kelas: form.kelas,
+                      status: form.status,
+                  }
+                : {
+                      nis: form.nis,
+                      nama: form.nama,
+                      jenisKelamin: form.jenisKelamin,
+                      alamat: form.alamat,
+                      namaOrtu: form.namaOrtu,
+                      noHp: form.noHp,
+                      kelas,
+                  }
             const res = await fetch(url, {
                 method,
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ...form, kelas }),
+                body: JSON.stringify(payload),
             })
             if (res.ok) {
                 toast.success(siswa ? "Data siswa diperbarui!" : "Siswa berhasil ditambahkan!")
@@ -1035,16 +1061,17 @@ function SiswaModal({
                 if (!loading) onClose()
             }}
             title={siswa ? "Edit Data Siswa" : "Tambah Siswa Baru"}
-            description={`Target kelas: Kelas ${kelas}`}
+            description={`Target kelas: Kelas ${isAdmin && siswa ? form.kelas : kelas}`}
             maxWidth="md"
         >
             <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                        <label htmlFor="siswa-nis" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                             NIS {!isAdmin && <span className="text-[var(--ink-subtle)] font-normal">(Terkunci)</span>}
                         </label>
                         <input
+                            id="siswa-nis"
                             type="text"
                             value={form.nis}
                             disabled={!isAdmin}
@@ -1055,10 +1082,11 @@ function SiswaModal({
                         />
                     </div>
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                        <label htmlFor="siswa-jk" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                             Jenis Kelamin
                         </label>
                         <select
+                            id="siswa-jk"
                             value={form.jenisKelamin}
                             onChange={(e) => setForm({ ...form, jenisKelamin: e.target.value })}
                             className="input-field cursor-pointer"
@@ -1070,10 +1098,11 @@ function SiswaModal({
                 </div>
 
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                    <label htmlFor="siswa-nama" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                         Nama Lengkap
                     </label>
                     <input
+                        id="siswa-nama"
                         type="text"
                         value={form.nama}
                         onChange={(e) => setForm({ ...form, nama: e.target.value })}
@@ -1083,11 +1112,49 @@ function SiswaModal({
                     />
                 </div>
 
+                {isAdmin && siswa && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5 rounded-xl bg-slate-50/80 border border-[var(--border-subtle)]">
+                        <div>
+                            <label htmlFor="siswa-kelas" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                Kelas (Pindah Kelas)
+                            </label>
+                            <select
+                                id="siswa-kelas"
+                                value={form.kelas}
+                                onChange={(e) => setForm({ ...form, kelas: Number(e.target.value) })}
+                                className="input-field cursor-pointer"
+                            >
+                                {[1, 2, 3, 4, 5, 6].map((k) => (
+                                    <option key={k} value={k}>
+                                        Kelas {k}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label htmlFor="siswa-status" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                                Status Siswa
+                            </label>
+                            <select
+                                id="siswa-status"
+                                value={form.status}
+                                onChange={(e) => setForm({ ...form, status: e.target.value })}
+                                className="input-field cursor-pointer"
+                            >
+                                <option value="aktif">Aktif</option>
+                                <option value="nonaktif">Nonaktif</option>
+                                <option value="alumni">Alumni</option>
+                            </select>
+                        </div>
+                    </div>
+                )}
+
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                    <label htmlFor="siswa-alamat" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                         Alamat
                     </label>
                     <textarea
+                        id="siswa-alamat"
                         value={form.alamat}
                         onChange={(e) => setForm({ ...form, alamat: e.target.value })}
                         className="input-field"
@@ -1098,10 +1165,11 @@ function SiswaModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                        <label htmlFor="siswa-ortu" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                             Nama Orang Tua / Wali
                         </label>
                         <input
+                            id="siswa-ortu"
                             type="text"
                             value={form.namaOrtu}
                             onChange={(e) => setForm({ ...form, namaOrtu: e.target.value })}
@@ -1110,10 +1178,11 @@ function SiswaModal({
                         />
                     </div>
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
+                        <label htmlFor="siswa-hp" className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1.5">
                             No. HP / WhatsApp
                         </label>
                         <input
+                            id="siswa-hp"
                             type="text"
                             value={form.noHp}
                             onChange={(e) => setForm({ ...form, noHp: e.target.value })}

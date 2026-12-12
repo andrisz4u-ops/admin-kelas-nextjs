@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
 import { validateProfilePhotoUrl, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 // GET all kepsek and pengawas accounts
 export async function GET() {
@@ -36,7 +37,16 @@ export async function GET() {
             orderBy: { role: "asc" }
         })
 
-        return NextResponse.json(accounts)
+        const sanitizedAccounts = accounts.map((acc) => ({
+            ...acc,
+            fotoProfilUrl: acc.fotoProfilUrl
+                ? acc.fotoProfilUrl.startsWith("data:")
+                    ? `/api/avatar?userId=${acc.id}`
+                    : acc.fotoProfilUrl
+                : null,
+        }))
+
+        return NextResponse.json(sanitizedAccounts)
     } catch (error) {
         console.error("Error fetching special accounts:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
@@ -162,6 +172,14 @@ export async function POST(request: NextRequest) {
                     await tx.user.create({ data: op.data })
                 }
             }
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Memperbarui akun khusus/guru mapel (${preparedOps.length} akun diproses)`,
+            metadata: { processed: preparedOps.length },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json({ success: true })

@@ -27,9 +27,14 @@ export default function PengaturanPage() {
         kecamatan: "Wanayasa",
         kepalaSekolah: "",
         nipKepsek: "",
+        logoSekolahUrl: "/logo-sekolah.png",
+        logoPemdaUrl: "",
         tahunAjaran: getDefaultAcademicYear(),
         semesterAktif: 1,
         kkm: 70,
+        bobotFormatif: 60,
+        bobotSts: 20,
+        bobotSas: 20,
     })
 
     const [myAccount, setMyAccount] = useState<MyAccount>({
@@ -82,7 +87,14 @@ export default function PengaturanPage() {
                     const schoolRes = await fetch("/api/settings/school", { cache: "no-store" })
                     if (schoolRes.ok) {
                         const data = await schoolRes.json()
-                        if (data) setSchool(data)
+                        if (data) {
+                            setSchool({
+                                ...data,
+                                bobotFormatif: typeof data.bobotFormatif === "number" ? data.bobotFormatif : 60,
+                                bobotSts: typeof data.bobotSts === "number" ? data.bobotSts : 20,
+                                bobotSas: typeof data.bobotSas === "number" ? data.bobotSas : 20,
+                            })
+                        }
                     }
                 }
             } catch {

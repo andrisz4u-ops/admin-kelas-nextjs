@@ -45,10 +45,14 @@ export function KalenderEventModal({
         >
             <form onSubmit={onSubmit} className="space-y-4">
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                    <label
+                        htmlFor="kalender-event-judul"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                    >
                         Judul Agenda *
                     </label>
                     <input
+                        id="kalender-event-judul"
                         type="text"
                         required
                         value={eventForm.judul}
@@ -60,18 +64,23 @@ export function KalenderEventModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="kalender-event-tipe"
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Kategori
                         </label>
                         <select
+                            id="kalender-event-tipe"
                             value={eventForm.tipe}
-                            onChange={(e) =>
-                                setEventForm({
-                                    ...eventForm,
-                                    tipe: e.target.value,
-                                    isLibur: e.target.value === "holiday",
-                                })
-                            }
+                            onChange={(e) => {
+                                const nextTipe = e.target.value
+                                setEventForm((prev) => ({
+                                    ...prev,
+                                    tipe: nextTipe,
+                                    isLibur: nextTipe === "holiday" ? true : prev.isLibur,
+                                }))
+                            }}
                             className="input-field cursor-pointer"
                         >
                             <option value="event">Kegiatan Sekolah</option>
@@ -81,10 +90,14 @@ export function KalenderEventModal({
                         </select>
                     </div>
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="kalender-event-semester"
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Semester
                         </label>
                         <select
+                            id="kalender-event-semester"
                             value={eventForm.semester}
                             onChange={(e) =>
                                 setEventForm({ ...eventForm, semester: Number(e.target.value) })
@@ -99,10 +112,14 @@ export function KalenderEventModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="kalender-event-mulai"
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Tanggal Mulai *
                         </label>
                         <input
+                            id="kalender-event-mulai"
                             type="date"
                             required
                             value={eventForm.tanggalMulai}
@@ -113,10 +130,14 @@ export function KalenderEventModal({
                         />
                     </div>
                     <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                        <label
+                            htmlFor="kalender-event-selesai"
+                            className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                        >
                             Tanggal Selesai (Opsional)
                         </label>
                         <input
+                            id="kalender-event-selesai"
                             type="date"
                             min={eventForm.tanggalMulai || undefined}
                             value={eventForm.tanggalSelesai}
@@ -147,10 +168,14 @@ export function KalenderEventModal({
                 </div>
 
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                    <label
+                        htmlFor="kalender-event-deskripsi"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                    >
                         Keterangan / Catatan
                     </label>
                     <textarea
+                        id="kalender-event-deskripsi"
                         rows={2}
                         value={eventForm.deskripsi}
                         onChange={(e) =>
@@ -202,16 +227,26 @@ export function KalenderConfigModal({
             maxWidth="md"
         >
             <form onSubmit={onSubmit} className="space-y-4">
+                <p className="text-xs text-[var(--ink-secondary)] leading-relaxed bg-slate-50 p-3 rounded-[10px] border border-[var(--border-subtle)]">
+                    Rentang tanggal ini digunakan untuk menghitung{" "}
+                    <strong className="text-[var(--ink-primary)]">Rincian Pekan Efektif (RPE)</strong>{" "}
+                    dan hari efektif KBM secara otomatis untuk Semester 1 &amp; Semester 2.
+                </p>
+
                 <div className="p-3.5 bg-[var(--brand-soft)]/50 border border-[#cfe0ec] rounded-[12px] space-y-2.5">
                     <p className="text-xs font-bold text-[var(--brand-primary)]">
                         Semester 1 (Ganjil)
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                            <label className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1">
+                            <label
+                                htmlFor="kalender-sem1-mulai"
+                                className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1"
+                            >
                                 Tanggal Mulai
                             </label>
                             <input
+                                id="kalender-sem1-mulai"
                                 type="date"
                                 required
                                 value={configForm.semester1Mulai}
@@ -225,10 +260,14 @@ export function KalenderConfigModal({
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1">
+                            <label
+                                htmlFor="kalender-sem1-selesai"
+                                className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1"
+                            >
                                 Tanggal Selesai
                             </label>
                             <input
+                                id="kalender-sem1-selesai"
                                 type="date"
                                 required
                                 min={configForm.semester1Mulai || undefined}
@@ -249,10 +288,14 @@ export function KalenderConfigModal({
                     <p className="text-xs font-bold text-teal-900">Semester 2 (Genap)</p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                            <label className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1">
+                            <label
+                                htmlFor="kalender-sem2-mulai"
+                                className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1"
+                            >
                                 Tanggal Mulai
                             </label>
                             <input
+                                id="kalender-sem2-mulai"
                                 type="date"
                                 required
                                 value={configForm.semester2Mulai}
@@ -266,10 +309,14 @@ export function KalenderConfigModal({
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1">
+                            <label
+                                htmlFor="kalender-sem2-selesai"
+                                className="block text-[11px] font-semibold text-[var(--ink-secondary)] mb-1"
+                            >
                                 Tanggal Selesai
                             </label>
                             <input
+                                id="kalender-sem2-selesai"
                                 type="date"
                                 required
                                 min={configForm.semester2Mulai || undefined}
@@ -331,10 +378,14 @@ export function KalenderCopyModal({
                 </p>
 
                 <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1">
+                    <label
+                        htmlFor="kalender-copy-target"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)] mb-1"
+                    >
                         Tahun Ajaran Tujuan *
                     </label>
                     <input
+                        id="kalender-copy-target"
                         type="text"
                         required
                         value={copyTargetYear}

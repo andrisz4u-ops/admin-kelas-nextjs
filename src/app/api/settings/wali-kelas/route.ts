@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
 import { validateProfilePhotoUrl, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export async function GET() {
     try {
@@ -173,6 +174,14 @@ export async function POST(request: Request) {
                     })
                 }
             }
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Memperbarui data wali kelas (${preparedWali.length} kelas)`,
+            metadata: { classes: preparedWali.map((w) => w.kelas) },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json({ message: "Saved" })

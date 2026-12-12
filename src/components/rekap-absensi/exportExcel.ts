@@ -11,6 +11,16 @@ const THIN_BORDER = {
     right: { style: "thin" as const, color: { argb: "FF000000" } },
 }
 
+export interface SchoolExportMeta {
+    namaSekolah?: string
+    alamatSekolah?: string
+    kabupaten?: string
+    kepalaSekolah?: string
+    nipKepalaSekolah?: string
+    waliKelasNama?: string
+    waliKelasNip?: string
+}
+
 export async function exportRekapToExcel(params: {
     recap: RekapSiswa[]
     meta: RekapMeta | null
@@ -19,12 +29,71 @@ export async function exportRekapToExcel(params: {
     year: number
     semester: number
     kelas: number
+    schoolInfo?: SchoolExportMeta
 }): Promise<void> {
-    const { recap, meta, type, month, year, semester, kelas } = params
+    const { recap, meta, type, month, year, semester, kelas, schoolInfo } = params
 
     if (recap.length === 0 || !meta) {
         toast.error("Tidak ada data untuk diexport")
         return
+    }
+
+    const formatPct = (s: RekapSiswa) => (s.totalRecorded > 0 ? `${s.percentage}%` : "-")
+
+    const appendSignatureFooter = (ws: import("exceljs").Worksheet, totalCols: number) => {
+        ws.addRow([])
+        ws.addRow([])
+        const todayStr = new Date().toLocaleDateString("id-ID", {
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+            timeZone: "Asia/Jakarta",
+        })
+        const rightStartCol = Math.max(5, Math.min(totalCols - 2, 7))
+        const leftEndCol = Math.min(3, rightStartCol - 1)
+        const rightEndCol = Math.max(rightStartCol + 2, Math.min(totalCols, rightStartCol + 4))
+
+        const r1 = ws.addRow([])
+        const row1Idx = r1.number
+        ws.mergeCells(row1Idx, 1, row1Idx, leftEndCol)
+        ws.getCell(row1Idx, 1).value = "Mengetahui,"
+        ws.getCell(row1Idx, 1).alignment = { horizontal: "center" }
+        ws.mergeCells(row1Idx, rightStartCol, row1Idx, rightEndCol)
+        ws.getCell(row1Idx, rightStartCol).value = `${schoolInfo?.kabupaten || "Purwakarta"}, ${todayStr}`
+        ws.getCell(row1Idx, rightStartCol).alignment = { horizontal: "center" }
+
+        const r2 = ws.addRow([])
+        const row2Idx = r2.number
+        ws.mergeCells(row2Idx, 1, row2Idx, leftEndCol)
+        ws.getCell(row2Idx, 1).value = "Kepala Sekolah"
+        ws.getCell(row2Idx, 1).alignment = { horizontal: "center" }
+        ws.mergeCells(row2Idx, rightStartCol, row2Idx, rightEndCol)
+        ws.getCell(row2Idx, rightStartCol).value = `Wali Kelas ${kelas}`
+        ws.getCell(row2Idx, rightStartCol).alignment = { horizontal: "center" }
+
+        ws.addRow([])
+        ws.addRow([])
+        ws.addRow([])
+
+        const rName = ws.addRow([])
+        const rowNameIdx = rName.number
+        ws.mergeCells(rowNameIdx, 1, rowNameIdx, leftEndCol)
+        ws.getCell(rowNameIdx, 1).value = sanitizeExcelCell(schoolInfo?.kepalaSekolah || "........................................")
+        ws.getCell(rowNameIdx, 1).font = { bold: true, underline: true }
+        ws.getCell(rowNameIdx, 1).alignment = { horizontal: "center" }
+        ws.mergeCells(rowNameIdx, rightStartCol, rowNameIdx, rightEndCol)
+        ws.getCell(rowNameIdx, rightStartCol).value = sanitizeExcelCell(schoolInfo?.waliKelasNama || "........................................")
+        ws.getCell(rowNameIdx, rightStartCol).font = { bold: true, underline: true }
+        ws.getCell(rowNameIdx, rightStartCol).alignment = { horizontal: "center" }
+
+        const rNip = ws.addRow([])
+        const rowNipIdx = rNip.number
+        ws.mergeCells(rowNipIdx, 1, rowNipIdx, leftEndCol)
+        ws.getCell(rowNipIdx, 1).value = schoolInfo?.nipKepalaSekolah ? `NIP. ${sanitizeExcelCell(schoolInfo.nipKepalaSekolah)}` : "NIP. -"
+        ws.getCell(rowNipIdx, 1).alignment = { horizontal: "center" }
+        ws.mergeCells(rowNipIdx, rightStartCol, rowNipIdx, rightEndCol)
+        ws.getCell(rowNipIdx, rightStartCol).value = schoolInfo?.waliKelasNip ? `NIP. ${sanitizeExcelCell(schoolInfo.waliKelasNip)}` : "NIP. -"
+        ws.getCell(rowNipIdx, rightStartCol).alignment = { horizontal: "center" }
     }
 
     try {
@@ -64,20 +133,31 @@ export async function exportRekapToExcel(params: {
 
             const totalWidth = 3 + dateHeaders.length
 
-            // Title rows
+            // School Kop + Title rows
+            const kopName = (schoolInfo?.namaSekolah || "SD NEGERI").toUpperCase()
             ws.mergeCells(1, 1, 1, totalWidth)
-            ws.getCell(1, 1).value = `Rekap Absensi Kelas ${kelas}`
+            ws.getCell(1, 1).value = sanitizeExcelCell(kopName)
             ws.getCell(1, 1).font = { bold: true, size: 14 }
             ws.getCell(1, 1).alignment = { horizontal: "center", vertical: "middle" }
 
             ws.mergeCells(2, 1, 2, totalWidth)
-            ws.getCell(2, 1).value = `Periode: ${periodLabel}`
-            ws.getCell(2, 1).font = { bold: true, size: 12 }
+            ws.getCell(2, 1).value = sanitizeExcelCell(schoolInfo?.alamatSekolah || `Kabupaten ${schoolInfo?.kabupaten || "Purwakarta"}`)
+            ws.getCell(2, 1).font = { size: 10, italic: true }
             ws.getCell(2, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.mergeCells(3, 1, 3, totalWidth)
+            ws.getCell(3, 1).value = `REKAPITULASI KEHADIRAN SISWA KELAS ${kelas}`
+            ws.getCell(3, 1).font = { bold: true, size: 12 }
+            ws.getCell(3, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.mergeCells(4, 1, 4, totalWidth)
+            ws.getCell(4, 1).value = `Periode: ${periodLabel} • Tahun Ajaran ${meta.tahunAjaran || "-"}`
+            ws.getCell(4, 1).font = { bold: true, size: 11 }
+            ws.getCell(4, 1).alignment = { horizontal: "center", vertical: "middle" }
 
             ws.addRow([])
 
-            // Matrix headers (row 4)
+            // Matrix headers (row 6)
             const headerRow = ws.addRow(["No", "NIS", "Nama Siswa", ...dateHeaders])
             headerRow.eachCell((cell, colNum) => {
                 cell.border = THIN_BORDER
@@ -144,7 +224,7 @@ export async function exportRekapToExcel(params: {
                     s.izin,
                     s.alpha,
                     s.totalSchoolDays,
-                    `${s.percentage}%`,
+                    formatPct(s),
                 ])
                 row.eachCell((cell, colNum) => {
                     cell.border = THIN_BORDER
@@ -154,6 +234,8 @@ export async function exportRekapToExcel(params: {
                     }
                 })
             })
+
+            appendSignatureFooter(ws, Math.max(9, totalWidth))
 
             ws.columns = [
                 { width: 5 },
@@ -181,15 +263,26 @@ export async function exportRekapToExcel(params: {
 
             const totalSemWidth = 3 + monthsInSemester.length * 4
 
+            const kopName = (schoolInfo?.namaSekolah || "SD NEGERI").toUpperCase()
             ws.mergeCells(1, 1, 1, totalSemWidth)
-            ws.getCell(1, 1).value = `Rekap Absensi Kelas ${kelas}`
+            ws.getCell(1, 1).value = sanitizeExcelCell(kopName)
             ws.getCell(1, 1).font = { bold: true, size: 14 }
             ws.getCell(1, 1).alignment = { horizontal: "center", vertical: "middle" }
 
             ws.mergeCells(2, 1, 2, totalSemWidth)
-            ws.getCell(2, 1).value = `Periode: ${periodLabel}`
-            ws.getCell(2, 1).font = { bold: true, size: 12 }
+            ws.getCell(2, 1).value = sanitizeExcelCell(schoolInfo?.alamatSekolah || `Kabupaten ${schoolInfo?.kabupaten || "Purwakarta"}`)
+            ws.getCell(2, 1).font = { size: 10, italic: true }
             ws.getCell(2, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.mergeCells(3, 1, 3, totalSemWidth)
+            ws.getCell(3, 1).value = `REKAPITULASI KEHADIRAN SISWA KELAS ${kelas}`
+            ws.getCell(3, 1).font = { bold: true, size: 12 }
+            ws.getCell(3, 1).alignment = { horizontal: "center", vertical: "middle" }
+
+            ws.mergeCells(4, 1, 4, totalSemWidth)
+            ws.getCell(4, 1).value = `Periode: ${periodLabel}`
+            ws.getCell(4, 1).font = { bold: true, size: 11 }
+            ws.getCell(4, 1).alignment = { horizontal: "center", vertical: "middle" }
 
             ws.addRow([])
 
@@ -200,18 +293,18 @@ export async function exportRekapToExcel(params: {
                 subHeaderRowVals.push("H", "S", "I", "A")
             })
 
-            const r4 = ws.addRow(monthHeaderRowVals)
-            const r5 = ws.addRow(subHeaderRowVals)
+            const r6 = ws.addRow(monthHeaderRowVals)
+            const r7 = ws.addRow(subHeaderRowVals)
 
-            ws.mergeCells(4, 1, 5, 1)
-            ws.mergeCells(4, 2, 5, 2)
-            ws.mergeCells(4, 3, 5, 3)
+            ws.mergeCells(6, 1, 7, 1)
+            ws.mergeCells(6, 2, 7, 2)
+            ws.mergeCells(6, 3, 7, 3)
             monthsInSemester.forEach((_, idx) => {
                 const startCol = 4 + idx * 4
-                ws.mergeCells(4, startCol, 4, startCol + 3)
+                ws.mergeCells(6, startCol, 6, startCol + 3)
             })
 
-            ;[r4, r5].forEach((row, rIdx) => {
+            ;[r6, r7].forEach((row, rIdx) => {
                 row.eachCell((cell, colNum) => {
                     cell.border = THIN_BORDER
                     cell.font = { bold: true }
@@ -283,13 +376,15 @@ export async function exportRekapToExcel(params: {
                     s.izin,
                     s.alpha,
                     s.totalSchoolDays,
-                    s.percentage,
+                    formatPct(s),
                 ])
                 row.eachCell((cell, colNum) => {
                     cell.border = THIN_BORDER
                     cell.alignment = { horizontal: colNum === 3 ? "left" : "center", vertical: "middle" }
                 })
             })
+
+            appendSignatureFooter(ws, Math.max(9, totalSemWidth))
 
             const cols: { width: number }[] = [{ width: 5 }, { width: 14 }, { width: 30 }]
             monthsInSemester.forEach(() => {

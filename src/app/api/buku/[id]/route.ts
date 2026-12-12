@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { hasActiveSession, isPrismaErrorCode } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 // PUT - Update buku (admin only)
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -64,6 +65,14 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
             }
         })
 
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Memperbarui buku: ${buku.judul} (${buku.penulis})`,
+            metadata: { bukuId: buku.id, isbn: buku.isbn },
+            ipAddress: extractRequestIp(request.headers),
+        })
+
         return NextResponse.json(buku)
     } catch (error) {
         if (isPrismaErrorCode(error, "P2025")) {
@@ -87,7 +96,15 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
         }
 
         const { id } = await params
-        await prisma.buku.delete({ where: { id } })
+        const deletedBuku = await prisma.buku.delete({ where: { id } })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "DELETE",
+            details: `Menghapus buku: ${deletedBuku?.judul || id}`,
+            metadata: { bukuId: id, isbn: deletedBuku?.isbn },
+            ipAddress: extractRequestIp(request.headers),
+        })
 
         return NextResponse.json({ success: true })
     } catch (error) {

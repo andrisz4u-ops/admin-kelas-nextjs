@@ -5,7 +5,12 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { getAllMapelByKelas, getMapelForGuruMapel } from "@/lib/mapelConfig"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
-import { hasActiveSession } from "@/lib/security"
+import { canTeachMapel, hasActiveSession } from "@/lib/security"
+import {
+    computeWeightedSubjectAverage,
+    generateRaporDeskripsi,
+    normalizeGradeWeights,
+} from "@/lib/gradeCalculation"
 
 export const dynamic = "force-dynamic"
 
@@ -34,11 +39,19 @@ export async function GET(request: NextRequest) {
         if (session.user.role === "guru" && (!session.user.kelas || kelas !== session.user.kelas)) {
             return NextResponse.json({ error: "Akses ditolak: Anda hanya dapat melihat rekap nilai kelas Anda sendiri." }, { status: 403 })
         }
+        if (session.user.role === "guru_mapel" && mapel && !canTeachMapel(session.user.mapelDiampu, mapel)) {
+            return NextResponse.json(
+                { error: `Akses ditolak: Anda tidak berhak melihat rekap nilai mata pelajaran '${mapel}'.` },
+                { status: 403 }
+            )
+        }
 
         const settings = await prisma.schoolSettings.findFirst()
         const activeSchoolYear = settings?.tahunAjaran || getDefaultAcademicYear()
         const tahunAjaran = tahunAjaranParam || activeSchoolYear
         const isCurrentActiveYear = tahunAjaran === activeSchoolYear
+        const defaultKkm = settings?.kkm ?? 70
+        const weights = normalizeGradeWeights(settings)
 
         const riwayat = await prisma.riwayatKelas.findMany({
             where: { kelas, tahunAjaran, status: { not: "nonaktif" } },
@@ -87,7 +100,7 @@ export async function GET(request: NextRequest) {
             whereClause.mapel = mapel
         }
 
-        const nilai =
+        const rawNilai =
             studentIds.length > 0
                 ? await prisma.nilai.findMany({
                       where: whereClause,
@@ -100,6 +113,73 @@ export async function GET(request: NextRequest) {
                   })
                 : []
 
+        // Isolate guru_mapel strictly to their assigned subjects so overallAverage & columns match
+        const nilai =
+            session.user.role === "guru_mapel"
+                ? rawNilai.filter((n) => canTeachMapel(session.user.mapelDiampu, n.mapel))
+                : rawNilai
+
+        const mapelList =
+            session.user.role === "guru_mapel"
+                ? session.user.mapelDiampu
+                    ? getMapelForGuruMapel(session.user.mapelDiampu)
+                    : []
+                : getAllMapelByKelas(kelas)
+
+        // Safely load per-class MapelKelas overrides (custom display name + per-subject KKTP) and TujuanPembelajaran
+        const mapelOverrides =
+            typeof prisma.mapelKelas?.findMany === "function"
+                ? (await prisma.mapelKelas.findMany({ where: { kelas } })) || []
+                : []
+
+        const rawTpRows =
+            typeof prisma.tujuanPembelajaran?.findMany === "function"
+                ? (await prisma.tujuanPembelajaran.findMany({
+                      where: {
+                          kelas,
+                          semester: safeSemester,
+                          ...(mapel ? { mapel } : {}),
+                      },
+                      orderBy: { kode: "asc" },
+                  })) || []
+                : []
+
+        const tpRows =
+            session.user.role === "guru_mapel"
+                ? rawTpRows.filter((tp) => canTeachMapel(session.user.mapelDiampu, tp.mapel))
+                : rawTpRows
+
+        const customNameByMapel: Record<string, string> = {}
+        const overrideKkmByMapel: Record<string, number> = {}
+        for (const ov of mapelOverrides) {
+            if (ov?.mapelCode) {
+                if (ov.namaMapel) customNameByMapel[ov.mapelCode] = ov.namaMapel
+                if (typeof ov.kkm === "number" && Number.isFinite(ov.kkm)) {
+                    overrideKkmByMapel[ov.mapelCode] = ov.kkm
+                }
+            }
+        }
+
+        const kkmByMapel: Record<string, number> = {}
+        for (const m of mapelList) {
+            kkmByMapel[m] = overrideKkmByMapel[m] ?? defaultKkm
+        }
+        for (const n of nilai) {
+            if (!(n.mapel in kkmByMapel)) {
+                kkmByMapel[n.mapel] = overrideKkmByMapel[n.mapel] ?? defaultKkm
+            }
+        }
+
+        const tpByMapel: Record<string, Array<{ id: string; kode: string; deskripsi: string }>> = {}
+        for (const tp of tpRows) {
+            if (!tpByMapel[tp.mapel]) tpByMapel[tp.mapel] = []
+            tpByMapel[tp.mapel].push({
+                id: tp.id,
+                kode: tp.kode,
+                deskripsi: tp.deskripsi,
+            })
+        }
+
         // Group grades by student in O(N)
         const nilaiByStudent = new Map<string, typeof nilai>()
         for (const n of nilai) {
@@ -108,7 +188,7 @@ export async function GET(request: NextRequest) {
             else nilaiByStudent.set(n.siswaId, [n])
         }
 
-        // Build recap data per student using consistent equal-weighted subject mean (without double rounding)
+        // Build recap data per student using Kurikulum Merdeka weighted subject averages & Rapor descriptions
         const recap = students.map((student) => {
             const studentNilai = nilaiByStudent.get(student.id) || []
             const nilaiByMapel: Record<string, Record<string, number>> = {}
@@ -123,9 +203,12 @@ export async function GET(request: NextRequest) {
             const mapelAverages: Record<string, number> = {}
             const exactSubjectMeans: number[] = []
             for (const m of Object.keys(nilaiByMapel)) {
-                const vals = Object.values(nilaiByMapel[m])
-                if (vals.length > 0) {
-                    const exactMean = vals.reduce((a, b) => a + b, 0) / vals.length
+                const entries = Object.entries(nilaiByMapel[m]).map(([jenisNilai, val]) => ({
+                    jenisNilai,
+                    nilai: val,
+                }))
+                const exactMean = computeWeightedSubjectAverage(entries, weights)
+                if (exactMean !== null) {
                     exactSubjectMeans.push(exactMean)
                     mapelAverages[m] = Math.round(exactMean)
                 }
@@ -136,27 +219,43 @@ export async function GET(request: NextRequest) {
                     ? Math.round(exactSubjectMeans.reduce((a, b) => a + b, 0) / exactSubjectMeans.length)
                     : 0
 
+            const deskripsiByMapel: Record<string, string> = {}
+            const subjectSet = new Set<string>([...mapelList, ...Object.keys(mapelAverages)])
+            for (const m of subjectSet) {
+                const score = mapelAverages[m] ?? null
+                deskripsiByMapel[m] = generateRaporDeskripsi({
+                    namaSiswa: student.nama,
+                    mapelDisplay: customNameByMapel[m] || m,
+                    nilaiAkhir: score,
+                    kkm: kkmByMapel[m] ?? defaultKkm,
+                    tpList: tpByMapel[m] || [],
+                })
+            }
+
             return {
                 id: student.id,
                 nis: student.nis,
                 nama: student.nama,
                 nilaiByMapel,
                 mapelAverages,
+                deskripsiByMapel,
                 overallAverage,
             }
         })
 
-        const mapelList =
-            session.user.role === "guru_mapel" && session.user.mapelDiampu
-                ? getMapelForGuruMapel(session.user.mapelDiampu)
-                : getAllMapelByKelas(kelas)
-
         return NextResponse.json({
             recap,
+            kkmByMapel,
+            weights,
+            tpByMapel,
             meta: {
                 kelas,
                 semester: safeSemester,
                 tahunAjaran,
+                kkm: defaultKkm,
+                kkmByMapel,
+                weights,
+                tpByMapel,
                 mapelList,
                 jenisNilaiList,
                 selectedMapel: mapel || "all",

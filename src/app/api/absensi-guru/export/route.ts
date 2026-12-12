@@ -99,37 +99,68 @@ export async function POST(request: NextRequest) {
         const workbook = new ExcelJS.Workbook()
         let fileName = "";
 
-        // Helper: Load Logo
-        // Use process.cwd() to get the project root directory, works on Vercel
-        const logoDir = path.join(process.cwd(), "public", "logo");
-        const logoPemdaPath = path.join(logoDir, "LOGO-KABUPATEN-PURWAKARTA.png");
-        const logoSekolahPath = path.join(logoDir, "Logo SDN 2 Nangerang.png");
+        // Helper: Load Logo dynamically from SchoolSettings (base64 data URL or public/ relative path) with static fallback
+        const publicDir = path.resolve(process.cwd(), "public")
+        const logoDir = path.join(publicDir, "logo")
 
-        let logoPemdaId: number | null = null;
-        let logoSekolahId: number | null = null;
+        const resolveExcelExtension = (filePathOrMime: string): "png" | "jpeg" | "gif" | null => {
+            const lower = filePathOrMime.toLowerCase()
+            if (lower.endsWith(".png") || lower === "png" || lower === "image/png") return "png"
+            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower === "jpg" || lower === "jpeg" || lower === "image/jpeg" || lower === "image/jpg") return "jpeg"
+            if (lower.endsWith(".gif") || lower === "gif" || lower === "image/gif") return "gif"
+            return null
+        }
+
+        const loadLogoToWorkbook = (configuredUrl: string | null | undefined, fallbackPaths: string[]): number | null => {
+            if (configuredUrl && typeof configuredUrl === "string") {
+                const trimmed = configuredUrl.trim()
+                // 1. Base64 data URL
+                const dataMatch = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|gif));base64,([A-Za-z0-9+/=\s]+)$/i)
+                if (dataMatch) {
+                    const ext = resolveExcelExtension(dataMatch[1])
+                    if (ext) {
+                        const cleanBase64 = dataMatch[2].replace(/\s+/g, "")
+                        return workbook.addImage({ base64: cleanBase64, extension: ext })
+                    }
+                }
+                // 2. Relative path under public/
+                if (trimmed.startsWith("/") && !trimmed.includes("..") && !trimmed.startsWith("//")) {
+                    const rel = trimmed.replace(/^\/+/, "")
+                    const resolved = path.resolve(publicDir, rel)
+                    if (resolved.startsWith(publicDir + path.sep) && fs.existsSync(resolved)) {
+                        const ext = resolveExcelExtension(resolved)
+                        if (ext) {
+                            return workbook.addImage({ filename: resolved, extension: ext })
+                        }
+                    }
+                }
+            }
+
+            // 3. Fallback static files
+            for (const fb of fallbackPaths) {
+                if (fs.existsSync(fb)) {
+                    const ext = resolveExcelExtension(fb)
+                    if (ext) {
+                        return workbook.addImage({ filename: fb, extension: ext })
+                    }
+                }
+            }
+            return null
+        }
+
+        let logoPemdaId: number | null = null
+        let logoSekolahId: number | null = null
 
         try {
-            if (fs.existsSync(logoPemdaPath)) {
-                logoPemdaId = workbook.addImage({
-                    filename: logoPemdaPath,
-                    extension: 'png',
-                });
-                console.log("Success load logo Pemda from", logoPemdaPath)
-            } else {
-                console.error("Logo Pemda not found at", logoPemdaPath)
-            }
-
-            if (fs.existsSync(logoSekolahPath)) {
-                logoSekolahId = workbook.addImage({
-                    filename: logoSekolahPath,
-                    extension: 'png',
-                });
-                console.log("Success load logo Sekolah from", logoSekolahPath)
-            } else {
-                console.error("Logo Sekolah not found at", logoSekolahPath)
-            }
+            logoPemdaId = loadLogoToWorkbook(schoolSettings?.logoPemdaUrl, [
+                path.join(logoDir, "LOGO-KABUPATEN-PURWAKARTA.png"),
+            ])
+            logoSekolahId = loadLogoToWorkbook(schoolSettings?.logoSekolahUrl, [
+                path.join(logoDir, "Logo SDN 2 Nangerang.png"),
+                path.join(publicDir, "logo-sekolah.png"),
+            ])
         } catch (e) {
-            console.error("Failed to load logos:", e);
+            console.error("Failed to load logos:", e)
         }
 
         // Helper to add logos to Sheet

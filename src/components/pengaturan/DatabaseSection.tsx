@@ -13,6 +13,28 @@ interface DatabaseSectionProps {
     onOpenKenaikanKelas: () => void
 }
 
+const TABLE_LABELS: Record<string, string> = {
+    siswa: "Siswa",
+    absensi: "Absensi",
+    nilai: "Nilai",
+    jurnal: "Jurnal",
+    buku: "Buku",
+    aset: "Aset",
+    user: "Akun User",
+    schoolSettings: "Profil Sekolah",
+    waliKelas: "Wali Kelas",
+    mapelKelas: "Mapel & KKTP",
+    tujuanPembelajaran: "Tujuan Pemb.",
+    riwayatKelas: "Riwayat Kelas",
+    nilaiAuditLog: "Audit Nilai",
+    jadwalPelajaran: "Jadwal",
+    kalenderConfig: "Konfig. Kal.",
+    kalenderEvent: "Event Kal.",
+    absensiGuru: "Absensi Guru",
+    peminjamanBuku: "Pinjam Buku",
+    mutasiAset: "Mutasi Aset",
+}
+
 export function DatabaseSection({
     dbInfo,
     dbLoading,
@@ -27,6 +49,8 @@ export function DatabaseSection({
         exportDate: string | null
         counts: Record<string, number>
     } | null>(null)
+    const [restoreMode, setRestoreMode] = useState<"merge" | "overwrite">("merge")
+    const [confirmPhrase, setConfirmPhrase] = useState("")
     const [restoring, setRestoring] = useState(false)
     const [pendingAction, setPendingAction] = useState<{ action: string; title: string; message: string } | null>(null)
     const [resetting, setResetting] = useState(false)
@@ -51,7 +75,7 @@ export function DatabaseSection({
                 a.click()
                 URL.revokeObjectURL(url)
                 document.body.removeChild(a)
-                toast.success("Backup 17 tabel berhasil diunduh!")
+                toast.success("Backup v3.0 (20 tabel) berhasil diunduh!")
             } else {
                 const err = await res.json().catch(() => null)
                 toast.error(err?.error || "Gagal membuat backup")
@@ -88,7 +112,9 @@ export function DatabaseSection({
             if (res.ok && result.preview) {
                 setRestorePayload(parsed)
                 setRestorePreview(result.preview)
-                toast.success("Dry-run valid! Periksa pratinjau sebelum memulihkan.")
+                setRestoreMode("merge")
+                setConfirmPhrase("")
+                toast.success("Dry-run valid! Periksa pratinjau dan pilih mode restore sebelum memulihkan.")
             } else {
                 toast.error(result.error || "File backup tidak valid")
             }
@@ -101,18 +127,30 @@ export function DatabaseSection({
 
     const executeRestore = async () => {
         if (!restorePayload || restoring) return
+        if (restoreMode === "overwrite" && confirmPhrase.trim() !== "TIMPA DATA") {
+            toast.error('Ketik tepat "TIMPA DATA" untuk konfirmasi mode Timpa Penuh.')
+            return
+        }
         setRestoring(true)
         try {
             const res = await fetch("/api/settings/database", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "restore-backup", backupPayload: restorePayload, dryRun: false }),
+                body: JSON.stringify({
+                    action: "restore-backup",
+                    backupPayload: restorePayload,
+                    dryRun: false,
+                    mode: restoreMode,
+                    confirmPhrase: restoreMode === "overwrite" ? confirmPhrase.trim() : undefined,
+                }),
             })
             const result = await res.json().catch(() => ({}))
             if (res.ok) {
                 toast.success(result.message || "Restore backup berhasil!")
                 setRestorePayload(null)
                 setRestorePreview(null)
+                setRestoreMode("merge")
+                setConfirmPhrase("")
                 fetchDbInfo()
             } else {
                 toast.error(result.error || "Restore backup gagal")
@@ -153,7 +191,7 @@ export function DatabaseSection({
         <>
             <SectionCard
                 title="Maintenance & Backup Database"
-                description="Statistik tabel, backup 17 tabel ke JSON, dry-run restore aman, dan zona reset data."
+                description="Statistik tabel, backup v3.0 (20 tabel) ke JSON, dry-run restore (Merge / Timpa Penuh), dan zona reset data."
                 icon={
                     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75m16.5 0v3.75C20.25 16.153 16.556 18 12 18s-8.25-1.847-8.25-4.125v-3.75m16.5 0c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125" />
@@ -170,7 +208,7 @@ export function DatabaseSection({
                     {dbLoading ? (
                         <StatCardSkeleton count={4} />
                     ) : dbInfo ? (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5">
                             {Object.entries(dbInfo.counts).map(([key, value]) => (
                                 <div
                                     key={key}
@@ -179,8 +217,8 @@ export function DatabaseSection({
                                     <p className="font-mono text-xl font-bold text-[var(--ink-primary)] tabular-nums">
                                         {value.toLocaleString("id-ID")}
                                     </p>
-                                    <p className="text-[11px] font-semibold text-[var(--ink-muted)] capitalize mt-0.5">
-                                        {key}
+                                    <p className="text-[11px] font-semibold text-[var(--ink-muted)] mt-0.5 truncate" title={TABLE_LABELS[key] || key}>
+                                        {TABLE_LABELS[key] || key}
                                     </p>
                                 </div>
                             ))}
@@ -193,12 +231,12 @@ export function DatabaseSection({
                             <div>
                                 <div className="flex items-center gap-2">
                                     <h3 className="font-display text-sm font-bold text-[var(--brand-primary)]">
-                                        Backup &amp; Restore Database (17 Tabel)
+                                        Backup &amp; Restore Database v3.0 (20 Tabel)
                                     </h3>
-                                    <StatusBadge tone="brand" size="xs">Non-Destruktif</StatusBadge>
+                                    <StatusBadge tone="brand" size="xs">Merge &amp; DR Ready</StatusBadge>
                                 </div>
                                 <p className="text-xs text-[var(--ink-secondary)] mt-1 leading-relaxed">
-                                    Unduh seluruh 17 tabel database ke berkas JSON, atau uji &amp; pulihkan dari berkas backup secara aman tanpa menimpa akun user.
+                                    Unduh seluruh 20 tabel database (termasuk TP Kurmer, sirkulasi perpustakaan, mutasi aset, dan audit nilai) ke berkas JSON, atau uji &amp; pulihkan tanpa menghapus akun user maupun log aktivitas.
                                 </p>
                             </div>
                         </div>
@@ -219,6 +257,7 @@ export function DatabaseSection({
                             </Button>
 
                             <label
+                                htmlFor="db-restore-upload"
                                 className={`inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--brand-primary)] hover:bg-slate-50 shadow-2xs text-xs px-3 py-1.5 gap-1.5 min-h-[32px] ${
                                     validatingRestore ? "opacity-50 pointer-events-none" : "cursor-pointer"
                                 }`}
@@ -228,6 +267,7 @@ export function DatabaseSection({
                                 </svg>
                                 <span>{validatingRestore ? "Memvalidasi Dry-Run..." : "Pilih File Restore (.json)"}</span>
                                 <input
+                                    id="db-restore-upload"
                                     type="file"
                                     accept=".json,application/json"
                                     onChange={handleSelectRestoreFile}
@@ -255,11 +295,100 @@ export function DatabaseSection({
                                 <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2 text-xs">
                                     {Object.entries(restorePreview.counts).map(([k, v]) => (
                                         <div key={k} className="p-2 bg-slate-50 rounded-lg text-center border border-[var(--border-subtle)]">
-                                            <div className="font-mono font-bold text-[var(--ink-primary)] tabular-nums">{v}</div>
-                                            <div className="text-[11px] text-[var(--ink-muted)] truncate">{k}</div>
+                                            <div className="font-mono font-bold text-[var(--ink-primary)] tabular-nums">
+                                                {v.toLocaleString("id-ID")}
+                                            </div>
+                                            <div className="text-[11px] text-[var(--ink-muted)] truncate" title={TABLE_LABELS[k] || k}>
+                                                {TABLE_LABELS[k] || k}
+                                            </div>
                                         </div>
                                     ))}
                                 </div>
+
+                                {/* Mode Restore Radio Cards */}
+                                <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                                    <p className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                                        Mode Restore
+                                    </p>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                        <label
+                                            className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-2.5 ${
+                                                restoreMode === "merge"
+                                                    ? "border-teal-600 bg-teal-50/70 ring-1 ring-teal-500/30"
+                                                    : "border-[var(--border-subtle)] bg-slate-50/60 hover:bg-slate-50"
+                                            }`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="restore-mode"
+                                                value="merge"
+                                                checked={restoreMode === "merge"}
+                                                onChange={() => {
+                                                    setRestoreMode("merge")
+                                                    setConfirmPhrase("")
+                                                }}
+                                                className="mt-0.5 accent-teal-700"
+                                            />
+                                            <div className="min-w-0">
+                                                <p className="text-xs font-bold text-[var(--ink-primary)]">
+                                                    Merge Aman (Lewati Duplikat)
+                                                </p>
+                                                <p className="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-relaxed">
+                                                    Menambahkan data yang belum ada tanpa menghapus data operasional saat ini. Direkomendasikan untuk pemulihan parsial.
+                                                </p>
+                                            </div>
+                                        </label>
+
+                                        <label
+                                            className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-2.5 ${
+                                                restoreMode === "overwrite"
+                                                    ? "border-rose-600 bg-rose-50/70 ring-1 ring-rose-500/30"
+                                                    : "border-[var(--border-subtle)] bg-slate-50/60 hover:bg-slate-50"
+                                            }`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="restore-mode"
+                                                value="overwrite"
+                                                checked={restoreMode === "overwrite"}
+                                                onChange={() => setRestoreMode("overwrite")}
+                                                className="mt-0.5 accent-rose-700"
+                                            />
+                                            <div className="min-w-0">
+                                                <p className="text-xs font-bold text-rose-800">
+                                                    Timpa Penuh (Disaster Recovery)
+                                                </p>
+                                                <p className="text-[11px] text-rose-700/90 mt-0.5 leading-relaxed">
+                                                    Mengosongkan 17 tabel operasional lalu menulis ulang dari berkas backup. Akun user &amp; log aktivitas tetap aman.
+                                                </p>
+                                            </div>
+                                        </label>
+                                    </div>
+
+                                    {restoreMode === "overwrite" && (
+                                        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                                            <label
+                                                htmlFor="restore-confirm-phrase"
+                                                className="block text-xs font-semibold text-rose-900"
+                                            >
+                                                Konfirmasi Timpa Penuh: ketik tepat{" "}
+                                                <span className="font-mono font-bold px-1.5 py-0.5 rounded bg-white border border-rose-300 text-rose-800">
+                                                    TIMPA DATA
+                                                </span>
+                                            </label>
+                                            <input
+                                                id="restore-confirm-phrase"
+                                                type="text"
+                                                value={confirmPhrase}
+                                                onChange={(e) => setConfirmPhrase(e.target.value)}
+                                                placeholder="Ketik TIMPA DATA"
+                                                autoComplete="off"
+                                                className="input-field font-mono text-xs !border-rose-300 focus:!border-rose-500 bg-white"
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+
                                 <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
                                     <Button
                                         variant="outline"
@@ -268,17 +397,24 @@ export function DatabaseSection({
                                         onClick={() => {
                                             setRestorePayload(null)
                                             setRestorePreview(null)
+                                            setRestoreMode("merge")
+                                            setConfirmPhrase("")
                                         }}
                                     >
                                         Batal
                                     </Button>
                                     <Button
-                                        variant="success"
+                                        variant={restoreMode === "overwrite" ? "danger" : "success"}
                                         size="sm"
                                         loading={restoring}
+                                        disabled={
+                                            restoreMode === "overwrite" && confirmPhrase.trim() !== "TIMPA DATA"
+                                        }
                                         onClick={executeRestore}
                                     >
-                                        Jalankan Restore Aman
+                                        {restoreMode === "overwrite"
+                                            ? "Jalankan Timpa Penuh (DR)"
+                                            : "Jalankan Restore Aman"}
                                     </Button>
                                 </div>
                             </div>

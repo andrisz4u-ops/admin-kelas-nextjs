@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { getAcademicYearOptions } from "@/lib/academicYear"
+import { getMapelShortLabel } from "@/lib/mapelConfig"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 import {
     PageHeader,
@@ -310,38 +311,54 @@ export default function AnalitikNilaiPage() {
                                     description={`Sebaran seluruh entri nilai berdasarkan ambang KKM (${kkm})`}
                                 >
                                     <div className="space-y-3.5">
-                                        {[
-                                            {
-                                                label: "Sangat Baik (≥ 90)",
-                                                count: data.distribution.excellent,
-                                                barClass: "bg-teal-600",
-                                                tone: "success" as const,
-                                            },
-                                            {
-                                                label: "Baik (80–89)",
-                                                count: data.distribution.good,
-                                                barClass: "bg-sky-600",
-                                                tone: "info" as const,
-                                            },
-                                            {
-                                                label: `Cukup (${kkm}–79)`,
-                                                count: data.distribution.average,
-                                                barClass: "bg-amber-500",
-                                                tone: "warning" as const,
-                                            },
-                                            {
-                                                label: `Kurang (${Math.max(0, kkm - 10)}–${Math.max(0, kkm - 1)})`,
-                                                count: data.distribution.belowAverage,
-                                                barClass: "bg-orange-500",
-                                                tone: "warning" as const,
-                                            },
-                                            {
-                                                label: `Perlu Perhatian (< ${Math.max(0, kkm - 10)})`,
-                                                count: data.distribution.poor,
-                                                barClass: "bg-rose-600",
-                                                tone: "danger" as const,
-                                            },
-                                        ].map((item) => {
+                                        {(() => {
+                                            const items: Array<{
+                                                label: string
+                                                count: number
+                                                barClass: string
+                                                tone: "success" | "info" | "warning" | "danger"
+                                            }> = [
+                                                {
+                                                    label: `Sangat Baik (≥ ${Math.max(90, kkm)})`,
+                                                    count: data.distribution.excellent,
+                                                    barClass: "bg-teal-600",
+                                                    tone: "success",
+                                                },
+                                            ]
+                                            if (kkm < 90) {
+                                                items.push({
+                                                    label: `Baik (${Math.max(80, kkm)}–89)`,
+                                                    count: data.distribution.good,
+                                                    barClass: "bg-sky-600",
+                                                    tone: "info",
+                                                })
+                                            }
+                                            if (kkm < 80) {
+                                                items.push({
+                                                    label: `Cukup (${kkm}–79)`,
+                                                    count: data.distribution.average,
+                                                    barClass: "bg-amber-500",
+                                                    tone: "warning",
+                                                })
+                                            }
+                                            if (kkm > 0) {
+                                                items.push({
+                                                    label: `Kurang (${Math.max(0, kkm - 10)}–${Math.max(0, kkm - 1)})`,
+                                                    count: data.distribution.belowAverage,
+                                                    barClass: "bg-orange-500",
+                                                    tone: "warning",
+                                                })
+                                            }
+                                            if (kkm > 10) {
+                                                items.push({
+                                                    label: `Perlu Perhatian (< ${Math.max(0, kkm - 10)})`,
+                                                    count: data.distribution.poor,
+                                                    barClass: "bg-rose-600",
+                                                    tone: "danger",
+                                                })
+                                            }
+                                            return items
+                                        })().map((item) => {
                                             const percentage =
                                                 data.totalGrades > 0
                                                     ? Math.round((item.count / data.totalGrades) * 100)
@@ -621,11 +638,27 @@ function StudentDetailView({
                 <SectionCard
                     title="Grafik Capaian Per Mata Pelajaran"
                     description={`Garis putus-putus menandai KKM (${kkm})`}
+                    footer={
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-muted)]">
+                            <span className="font-semibold text-[var(--ink-secondary)]">Keterangan Mapel:</span>
+                            {detail.subjectAverages.map((subj) => {
+                                const displayName = getMapelDisplayName(kelas, subj.mapel)
+                                const shortLabel = getMapelShortLabel(subj.mapel, displayName)
+                                return (
+                                    <span key={subj.mapel} className="inline-flex items-center gap-1">
+                                        <strong className="font-mono text-[var(--ink-primary)]">{shortLabel}</strong>
+                                        <span>= {displayName}</span>
+                                    </span>
+                                )
+                            })}
+                        </div>
+                    }
                 >
                     <div className="relative pt-2">
                         <div className="flex items-end gap-2.5 h-52 overflow-x-auto pb-1">
                             {detail.subjectAverages.map((subj) => {
                                 const displayName = getMapelDisplayName(kelas, subj.mapel)
+                                const shortLabel = getMapelShortLabel(subj.mapel, displayName)
                                 const barColor =
                                     subj.avg >= 90
                                         ? "bg-teal-600"
@@ -645,6 +678,7 @@ function StudentDetailView({
                                         <div
                                             className="w-full max-w-[44px] bg-slate-100 rounded-t-lg relative overflow-hidden"
                                             style={{ height: "136px" }}
+                                            title={`${displayName}: ${subj.avg}`}
                                         >
                                             <div
                                                 className="absolute inset-x-0 border-t border-dashed border-slate-400/70 z-10 pointer-events-none"
@@ -657,12 +691,10 @@ function StudentDetailView({
                                             />
                                         </div>
                                         <span
-                                            className="text-[11px] font-medium text-[var(--ink-muted)] text-center truncate w-full"
+                                            className="text-[11px] font-mono font-semibold text-[var(--ink-muted)] text-center truncate w-full"
                                             title={displayName}
                                         >
-                                            {displayName.length > 9
-                                                ? `${displayName.substring(0, 7)}..`
-                                                : displayName}
+                                            {shortLabel}
                                         </span>
                                     </div>
                                 )

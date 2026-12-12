@@ -3,10 +3,11 @@
 import { useSession, signOut } from "next-auth/react"
 import { SchoolSettingsProvider, useSchoolSettings } from "@/components/SchoolSettingsProvider"
 import { useRouter, usePathname } from "next/navigation"
-import { useEffect, useState } from "react"
+import { useEffect, useState, useRef, useCallback } from "react"
 import Link from "next/link"
 import { StatusBadge } from "@/components/ui"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
+import { useDialogA11y } from "@/lib/useDialogA11y"
 
 function SchoolLogoImg({ className }: { className: string }) {
     const { settings } = useSchoolSettings()
@@ -173,6 +174,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const pathname = usePathname()
     const [sidebarOpen, setSidebarOpen] = useState(false)
     const [currentKelas, setCurrentKelas] = useState<number>(5)
+    const sidebarRef = useRef<HTMLElement>(null)
+    const closeSidebar = useCallback(() => setSidebarOpen(false), [])
+
+    useDialogA11y(sidebarOpen, sidebarRef, closeSidebar)
 
     useEffect(() => {
         if (status === "unauthenticated") {
@@ -197,7 +202,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 return
             }
             // 3. Guru mapel restrictions
-            if (role === "guru_mapel" && ["/dashboard/siswa", "/dashboard/perpustakaan", "/dashboard/aset"].some(r => pathname.startsWith(r))) {
+            if (
+                role === "guru_mapel" &&
+                ["/dashboard/siswa", "/dashboard/perpustakaan", "/dashboard/aset", "/dashboard/analitik-nilai"].some(r => pathname.startsWith(r))
+            ) {
                 router.push("/dashboard")
                 return
             }
@@ -206,16 +214,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             setCurrentKelas(session.user.kelas)
         }
     }, [status, session, pathname, router])
-
-    // Close mobile sidebar on Escape key
-    useEffect(() => {
-        if (!sidebarOpen) return
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setSidebarOpen(false)
-        }
-        window.addEventListener("keydown", onKeyDown)
-        return () => window.removeEventListener("keydown", onKeyDown)
-    }, [sidebarOpen])
 
     // Close mobile sidebar on navigation
     useEffect(() => {
@@ -263,36 +261,122 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     )
     const currentPageTitle = activeMenuItem ? resolveMenuLabel(activeMenuItem) : "Dashboard"
 
-    const mobileNavItems = [
-        {
-            label: "Dashboard",
-            href: (isKepsek || isPengawas) ? "/dashboard/kepala-sekolah" : "/dashboard",
-            icon: "home",
-            isActive: (isKepsek || isPengawas) ? pathname === "/dashboard/kepala-sekolah" : pathname === "/dashboard",
-            isUserAvatar: false,
-        },
-        {
-            label: (isKepsek || isPengawas) ? "Rekap Hadir" : "Daftar Hadir",
-            href: isAdmin ? "/dashboard/absensi-guru" : (isKepsek || isPengawas ? "/dashboard/rekap-absensi" : "/dashboard/absensi"),
-            icon: "clipboard-check",
-            isActive: pathname === "/dashboard/absensi" || pathname === "/dashboard/absensi-guru" || pathname.startsWith("/dashboard/rekap-absensi"),
-            isUserAvatar: false,
-        },
-        {
-            label: (isKepsek || isPengawas) ? "Kalender" : "Daftar Nilai",
-            href: (isKepsek || isPengawas) ? "/dashboard/kalender" : "/dashboard/nilai",
-            icon: (isKepsek || isPengawas) ? "calendar" : "chart-line",
-            isActive: pathname === "/dashboard/nilai" || pathname.startsWith("/dashboard/rekap-nilai") || pathname.startsWith("/dashboard/analitik-nilai") || ((isKepsek || isPengawas) && pathname === "/dashboard/kalender"),
-            isUserAvatar: false,
-        },
-        {
-            label: "Akun",
-            href: "/dashboard/pengaturan",
-            icon: "cog",
-            isActive: pathname === "/dashboard/pengaturan",
-            isUserAvatar: true,
-        },
-    ]
+    type MobileNavItem = {
+        label: string
+        href?: string
+        icon: string
+        isActive: boolean
+        isMenuButton?: boolean
+    }
+
+    const mobileNavItems: MobileNavItem[] = isAdmin
+        ? [
+              {
+                  label: "Home",
+                  href: "/dashboard",
+                  icon: "home",
+                  isActive: pathname === "/dashboard",
+              },
+              {
+                  label: "Siswa",
+                  href: "/dashboard/siswa",
+                  icon: "users",
+                  isActive: pathname.startsWith("/dashboard/siswa"),
+              },
+              {
+                  label: "Hadir Guru",
+                  href: "/dashboard/absensi-guru",
+                  icon: "user-check",
+                  isActive: pathname.startsWith("/dashboard/absensi-guru"),
+              },
+              {
+                  label: "Akun",
+                  href: "/dashboard/manajemen-akun",
+                  icon: "users-cog",
+                  isActive: pathname.startsWith("/dashboard/manajemen-akun"),
+              },
+              {
+                  label: "Menu",
+                  icon: "menu",
+                  isActive: sidebarOpen,
+                  isMenuButton: true,
+              },
+          ]
+        : isKepsek || isPengawas
+          ? [
+                {
+                    label: "Monitoring",
+                    href: "/dashboard/kepala-sekolah",
+                    icon: "school",
+                    isActive: pathname.startsWith("/dashboard/kepala-sekolah"),
+                },
+                {
+                    label: "Rekap",
+                    href: "/dashboard/rekap-absensi",
+                    icon: "calendar-check",
+                    isActive: pathname.startsWith("/dashboard/rekap-absensi"),
+                },
+                {
+                    label: "Jurnal",
+                    href: "/dashboard/jurnal",
+                    icon: "book",
+                    isActive: pathname.startsWith("/dashboard/jurnal"),
+                },
+                {
+                    label: "Kalender",
+                    href: "/dashboard/kalender",
+                    icon: "calendar",
+                    isActive: pathname.startsWith("/dashboard/kalender"),
+                },
+                {
+                    label: "Menu",
+                    icon: "menu",
+                    isActive: sidebarOpen,
+                    isMenuButton: true,
+                },
+            ]
+          : [
+                {
+                    label: "Home",
+                    href: "/dashboard",
+                    icon: "home",
+                    isActive: pathname === "/dashboard",
+                },
+                isGuruMapel
+                    ? {
+                          label: "Rekap",
+                          href: "/dashboard/rekap-absensi",
+                          icon: "calendar-check",
+                          isActive: pathname.startsWith("/dashboard/rekap-absensi"),
+                      }
+                    : {
+                          label: "Hadir",
+                          href: "/dashboard/absensi",
+                          icon: "clipboard-check",
+                          isActive: pathname === "/dashboard/absensi" || pathname.startsWith("/dashboard/rekap-absensi"),
+                      },
+                {
+                    label: "Jurnal",
+                    href: "/dashboard/jurnal",
+                    icon: "book",
+                    isActive: pathname.startsWith("/dashboard/jurnal"),
+                },
+                {
+                    label: "Nilai",
+                    href: "/dashboard/nilai",
+                    icon: "chart-line",
+                    isActive:
+                        pathname === "/dashboard/nilai" ||
+                        pathname.startsWith("/dashboard/rekap-nilai") ||
+                        pathname.startsWith("/dashboard/analitik-nilai"),
+                },
+                {
+                    label: "Menu",
+                    icon: "menu",
+                    isActive: sidebarOpen,
+                    isMenuButton: true,
+                },
+            ]
 
     // Function to check if menu item should be shown
     const shouldShowMenuItem = (item: MenuItem, index?: number): boolean => {
@@ -369,9 +453,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <div className="min-h-screen flex bg-[var(--surface-canvas)]">
                 {/* Sidebar */}
                 <aside
+                    ref={sidebarRef}
                     id="dashboard-sidebar"
+                    role={sidebarOpen ? "dialog" : undefined}
+                    aria-modal={sidebarOpen ? true : undefined}
+                    tabIndex={sidebarOpen ? -1 : undefined}
                     aria-label="Navigasi Utama"
-                    className={`no-print fixed inset-y-0 left-0 w-[264px] bg-white z-[60] border-r border-[var(--border-subtle)] transition-transform duration-200 ease-out lg:translate-x-0 shadow-xl lg:shadow-none ${
+                    className={`no-print fixed inset-y-0 left-0 w-[264px] bg-white z-[60] border-r border-[var(--border-subtle)] transition-transform duration-200 ease-out lg:translate-x-0 shadow-xl lg:shadow-none focus:outline-none ${
                         sidebarOpen ? "translate-x-0" : "-translate-x-full"
                     }`}
                 >
@@ -395,7 +483,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                     type="button"
                                     onClick={() => setSidebarOpen(false)}
                                     aria-label="Tutup menu navigasi"
-                                    className="lg:hidden p-1.5 text-slate-400 hover:text-[var(--ink-primary)] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                                    className="lg:hidden min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-slate-400 hover:text-[var(--ink-primary)] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
                                 >
                                     <Icon name="close" className="w-5 h-5" />
                                 </button>
@@ -543,18 +631,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         aria-expanded={sidebarOpen}
                         aria-controls="dashboard-sidebar"
                         aria-label="Buka menu navigasi"
-                        className="p-2 -mr-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
+                        className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
                     >
                         <Icon name="menu" className="w-5 h-5" />
                     </button>
                 </header>
 
                 {/* Main Workspace Area */}
-                <div className="flex-1 flex flex-col min-w-0 lg:ml-[264px] min-h-screen">
+                <div className="flex-1 flex flex-col min-w-0 lg:ml-[264px] print:ml-0 min-h-screen">
                     <DesktopContextBar pageTitle={currentPageTitle} roleLabel={roleLabel} />
 
-                    <main className="flex-1 pt-14 lg:pt-0 pb-20 lg:pb-6">
-                        <div className="p-4 sm:p-6 xl:p-8 w-full max-w-[1380px] mx-auto">
+                    <main className="flex-1 pt-14 lg:pt-0 pb-20 lg:pb-6 print:pt-0 print:pb-0">
+                        <div className="p-4 sm:p-6 xl:p-8 w-full max-w-[1380px] mx-auto print:p-0 print:max-w-none">
                             {children}
                         </div>
                     </main>
@@ -563,47 +651,25 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 {/* Mobile Bottom Navigation Bar */}
                 <nav
                     aria-label="Navigasi Bawah Mobile"
-                    className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-lg border-t border-[var(--border-subtle)] shadow-[0_-4px_20px_rgba(15,23,42,0.06)] px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
+                    className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-lg border-t border-[var(--border-subtle)] shadow-[0_-4px_20px_rgba(15,23,42,0.06)] px-1.5 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
                 >
-                    <div className="grid grid-cols-4 items-center max-w-lg mx-auto">
+                    <div className="grid grid-cols-5 items-center max-w-lg mx-auto">
                         {mobileNavItems.map((item, idx) => {
                             const active = item.isActive
-                            return (
-                                <Link
-                                    key={idx}
-                                    href={item.href}
-                                    aria-current={active ? "page" : undefined}
-                                    className={`flex flex-col items-center justify-center py-1 px-1 rounded-xl transition-colors ${
-                                        active
-                                            ? "text-[var(--brand-primary)]"
-                                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                                    }`}
-                                >
+                            const content = (
+                                <>
                                     <div
                                         className={`relative p-1.5 rounded-xl transition-colors ${
                                             active ? "bg-[var(--brand-soft)]" : ""
                                         }`}
                                     >
-                                        {item.isUserAvatar && session.user.fotoProfilUrl ? (
-                                            // eslint-disable-next-line @next/next/no-img-element
-                                            <img
-                                                src={session.user.fotoProfilUrl}
-                                                alt="Profil"
-                                                className={`w-5 h-5 rounded-full object-cover border ${
-                                                    active
-                                                        ? "border-[var(--brand-primary)] ring-2 ring-[var(--brand-soft)]"
-                                                        : "border-slate-300"
-                                                }`}
-                                            />
-                                        ) : (
-                                            <Icon
-                                                name={item.icon}
-                                                className={`w-5 h-5 ${
-                                                    active ? "text-[var(--brand-primary)]" : "text-slate-500"
-                                                }`}
-                                                strokeWidth={active ? 2.2 : 1.75}
-                                            />
-                                        )}
+                                        <Icon
+                                            name={item.icon}
+                                            className={`w-5 h-5 ${
+                                                active ? "text-[var(--brand-primary)]" : "text-slate-500"
+                                            }`}
+                                            strokeWidth={active ? 2.2 : 1.75}
+                                        />
                                         {active && (
                                             <span
                                                 className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-[var(--brand-accent)] rounded-full ring-2 ring-white"
@@ -612,12 +678,45 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                         )}
                                     </div>
                                     <span
-                                        className={`text-[10px] tracking-tight mt-0.5 truncate max-w-[78px] ${
+                                        className={`text-[10px] tracking-tight mt-0.5 truncate max-w-[68px] ${
                                             active ? "font-bold text-[var(--brand-primary)]" : "font-medium text-[var(--ink-muted)]"
                                         }`}
                                     >
                                         {item.label}
                                     </span>
+                                </>
+                            )
+
+                            const commonClass = `flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors cursor-pointer ${
+                                active
+                                    ? "text-[var(--brand-primary)]"
+                                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                            }`
+
+                            if (item.isMenuButton) {
+                                return (
+                                    <button
+                                        key={idx}
+                                        type="button"
+                                        onClick={() => setSidebarOpen((prev) => !prev)}
+                                        aria-expanded={sidebarOpen}
+                                        aria-controls="dashboard-sidebar"
+                                        aria-label="Buka menu navigasi"
+                                        className={commonClass}
+                                    >
+                                        {content}
+                                    </button>
+                                )
+                            }
+
+                            return (
+                                <Link
+                                    key={idx}
+                                    href={item.href || "/dashboard"}
+                                    aria-current={active ? "page" : undefined}
+                                    className={commonClass}
+                                >
+                                    {content}
                                 </Link>
                             )
                         })}

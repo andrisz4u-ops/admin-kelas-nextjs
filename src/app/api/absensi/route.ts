@@ -4,10 +4,13 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { absensiService } from "@/services/absensiService"
 import { checkHomeroomWriteAccess, hasActiveSession } from "@/lib/security"
+import { parseToUTCMidnight } from "@/lib/dateUtils"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = "force-dynamic"
 
 const VALID_ATTENDANCE_STATUSES = new Set(["H", "S", "I", "A"])
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 // GET absensi for a class and date
 export async function GET(request: NextRequest) {
@@ -125,6 +128,80 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: true, count: result.count })
     } catch (error) {
         console.error("Error saving absensi:", error)
+        return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+    }
+}
+
+// DELETE absensi for a class and specific date (admin or homeroom guru for their own class)
+export async function DELETE(request: NextRequest) {
+    try {
+        const session = await getServerSession(authOptions)
+        if (!hasActiveSession(session)) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+        }
+
+        const { searchParams } = new URL(request.url)
+        let kelasRaw: string | number | null = searchParams.get("kelas")
+        let tanggalRaw: string | null = searchParams.get("tanggal")
+
+        if (!kelasRaw || !tanggalRaw) {
+            try {
+                const body = await request.json()
+                if (!kelasRaw && body?.kelas !== undefined && body?.kelas !== null) {
+                    kelasRaw = body.kelas
+                }
+                if (!tanggalRaw && typeof body?.tanggal === "string") {
+                    tanggalRaw = body.tanggal
+                }
+            } catch {
+                // No JSON body provided; rely on query params
+            }
+        }
+
+        const targetKelas =
+            kelasRaw !== null && kelasRaw !== ""
+                ? parseInt(String(kelasRaw), 10)
+                : session.user.kelas ?? 0
+        const tanggal = typeof tanggalRaw === "string" ? tanggalRaw.trim() : ""
+
+        if (!tanggal || !DATE_RE.test(tanggal)) {
+            return NextResponse.json({ error: "Format tanggal wajib YYYY-MM-DD" }, { status: 400 })
+        }
+
+        const access = checkHomeroomWriteAccess(session.user, targetKelas)
+        if (!access.allowed) {
+            return NextResponse.json({ error: access.error }, { status: access.status })
+        }
+
+        const startDate = parseToUTCMidnight(tanggal)
+        const endDate = new Date(startDate.getTime() + 24 * 60 * 60 * 1000 - 1)
+
+        const deleted = await prisma.absensi.deleteMany({
+            where: {
+                kelas: targetKelas,
+                tanggal: {
+                    gte: startDate,
+                    lte: endDate,
+                },
+            },
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "DELETE",
+            details: `Menghapus presensi kelas ${targetKelas} tanggal ${tanggal} (${deleted.count} catatan)`,
+            metadata: { kelas: targetKelas, tanggal, deleted: deleted.count },
+            ipAddress: extractRequestIp(request.headers),
+        })
+
+        return NextResponse.json({
+            success: true,
+            deleted: deleted.count,
+            kelas: targetKelas,
+            tanggal,
+        })
+    } catch (error) {
+        console.error("Error deleting absensi:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }
 }

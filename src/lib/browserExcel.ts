@@ -96,11 +96,16 @@ export async function exportLegerNilaiToExcel(params: {
     semester: number
     tahunAjaran: string
     kkm: number
+    weights?: { bobotFormatif: number; bobotSts: number; bobotSas: number }
+    kkmByMapel?: Record<string, number>
+    deskripsiByMapel?: Record<string, Record<string, string>>
     mapelList: Array<{ code: string; label: string }>
     rows: Array<{
+        id?: string
         nis: string
         nama: string
         mapelAverages: Record<string, number>
+        deskripsiByMapel?: Record<string, string>
         overallAverage: number
     }>
 }): Promise<void> {
@@ -114,7 +119,7 @@ export async function exportLegerNilaiToExcel(params: {
     const totalCols = params.mapelList.length + 6 // No, NIS, Nama, ...mapel, Rata2, Rank, Ket
 
     // Kop Surat
-    const kopLines = [
+    const kopLines: Array<{ text: string; size: number; bold: boolean; italic?: boolean }> = [
         { text: `PEMERINTAH KABUPATEN ${(params.kabupaten || "PURWAKARTA").toUpperCase()}`, size: 11, bold: true },
         { text: "DINAS PENDIDIKAN", size: 11, bold: true },
         { text: (params.namaSekolah || "SEKOLAH DASAR").toUpperCase(), size: 13, bold: true },
@@ -122,6 +127,14 @@ export async function exportLegerNilaiToExcel(params: {
         { text: "", size: 8, bold: false },
         { text: `LEGER NILAI SISWA KELAS ${params.kelas} — SEMESTER ${params.semester} TAHUN AJARAN ${params.tahunAjaran}`, size: 11, bold: true },
     ]
+    if (params.weights) {
+        kopLines.push({
+            text: `Bobot Penilaian Kurikulum Merdeka: Formatif ${params.weights.bobotFormatif}% • STS ${params.weights.bobotSts}% • SAS ${params.weights.bobotSas}% | KKTP Global: ${params.kkm}`,
+            size: 9,
+            bold: false,
+            italic: true,
+        })
+    }
     kopLines.forEach((line, i) => {
         const r = ws.addRow([line.text])
         ws.mergeCells(r.number, 1, r.number, totalCols)
@@ -182,8 +195,14 @@ export async function exportLegerNilaiToExcel(params: {
         row.eachCell((cell, colNum) => {
             cell.border = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } }
             cell.alignment = { horizontal: colNum === 3 ? "left" : "center", vertical: "middle" }
-            if (colNum > 3 && colNum <= 3 + params.mapelList.length && typeof cell.value === "number" && cell.value < params.kkm) {
-                cell.font = { name: "Arial", size: 9, bold: true, color: { argb: "FFDC2626" } }
+            if (colNum > 3 && colNum <= 3 + params.mapelList.length && typeof cell.value === "number") {
+                const mapelCode = params.mapelList[colNum - 4]?.code
+                const effectiveKkm = (mapelCode && params.kkmByMapel?.[mapelCode] !== undefined)
+                    ? params.kkmByMapel[mapelCode]
+                    : params.kkm
+                if (cell.value < effectiveKkm) {
+                    cell.font = { name: "Arial", size: 9, bold: true, color: { argb: "FFDC2626" } }
+                }
             }
         })
     })
@@ -243,6 +262,99 @@ export async function exportLegerNilaiToExcel(params: {
     sNip.getCell(rightCol).value = formatNip(params.waliNip)
     ws.mergeCells(sNip.number, rightCol, sNip.number, totalCols)
     sNip.getCell(rightCol).alignment = { horizontal: "center" }
+
+    // 2nd Worksheet: Deskripsi Rapor (Kurmer) when deskripsiByMapel is supplied
+    const hasDeskripsi =
+        Boolean(params.deskripsiByMapel && Object.keys(params.deskripsiByMapel).length > 0) ||
+        params.rows.some((r) => r.deskripsiByMapel && Object.keys(r.deskripsiByMapel).length > 0)
+
+    if (hasDeskripsi) {
+        const wsDesc = workbook.addWorksheet("Deskripsi Rapor (Kurmer)", {
+            pageSetup: { orientation: "landscape", paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+        })
+        wsDesc.columns = [
+            { width: 6 },
+            { width: 14 },
+            { width: 26 },
+            { width: 24 },
+            { width: 12 },
+            { width: 10 },
+            { width: 68 },
+        ]
+
+        const titleRow = wsDesc.addRow([
+            `DESKRIPSI CAPAIAN KOMPETENSI RAPOR (KURIKULUM MERDEKA) — KELAS ${params.kelas} SEMESTER ${params.semester} TA ${params.tahunAjaran}`,
+        ])
+        wsDesc.mergeCells(titleRow.number, 1, titleRow.number, 7)
+        titleRow.font = { name: "Arial", size: 11, bold: true }
+        titleRow.alignment = { horizontal: "center", vertical: "middle" }
+
+        if (params.weights) {
+            const subRow = wsDesc.addRow([
+                `${params.namaSekolah || "Sekolah Dasar"} • Bobot: Formatif ${params.weights.bobotFormatif}% / STS ${params.weights.bobotSts}% / SAS ${params.weights.bobotSas}%`,
+            ])
+            wsDesc.mergeCells(subRow.number, 1, subRow.number, 7)
+            subRow.font = { name: "Arial", size: 9, italic: true }
+            subRow.alignment = { horizontal: "center", vertical: "middle" }
+        }
+        wsDesc.addRow([])
+
+        const dhRow = wsDesc.addRow([
+            "No",
+            "NIS",
+            "Nama Siswa",
+            "Mata Pelajaran",
+            "Nilai Akhir",
+            "KKTP",
+            "Deskripsi Capaian Kompetensi (e-Rapor)",
+        ])
+        dhRow.font = { name: "Arial", size: 9, bold: true, color: { argb: "FFFFFFFF" } }
+        dhRow.alignment = { horizontal: "center", vertical: "middle", wrapText: true }
+        dhRow.height = 24
+        dhRow.eachCell((cell) => {
+            cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E3A8A" } }
+            cell.border = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } }
+        })
+
+        let seq = 0
+        for (const student of params.rows) {
+            const studentDescMap =
+                student.deskripsiByMapel ||
+                (student.id ? params.deskripsiByMapel?.[student.id] : undefined) ||
+                params.deskripsiByMapel?.[student.nis] ||
+                {}
+
+            for (const m of params.mapelList) {
+                const nilaiAkhir = student.mapelAverages[m.code]
+                const desc = studentDescMap[m.code]
+                if (nilaiAkhir === undefined && (!desc || desc === "-")) continue
+
+                seq++
+                const subjectKkm = params.kkmByMapel?.[m.code] ?? params.kkm
+                const dRow = wsDesc.addRow([
+                    seq,
+                    sanitizeExcelCell(student.nis),
+                    sanitizeExcelCell(student.nama),
+                    sanitizeExcelCell(m.label),
+                    nilaiAkhir !== undefined ? nilaiAkhir : "-",
+                    subjectKkm,
+                    sanitizeExcelCell(desc || "-"),
+                ])
+                dRow.font = { name: "Arial", size: 9 }
+                dRow.eachCell((cell, colNum) => {
+                    cell.border = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } }
+                    cell.alignment = {
+                        horizontal: colNum === 3 || colNum === 4 || colNum === 7 ? "left" : "center",
+                        vertical: "middle",
+                        wrapText: colNum === 7,
+                    }
+                    if (colNum === 5 && typeof cell.value === "number" && cell.value < subjectKkm) {
+                        cell.font = { name: "Arial", size: 9, bold: true, color: { argb: "FFDC2626" } }
+                    }
+                })
+            }
+        }
+    }
 
     const safeYear = params.tahunAjaran.replace(/\//g, "-")
     await downloadWorkbook(workbook, `Leger_Nilai_Kelas${params.kelas}_${safeYear}_Sem${params.semester}.xlsx`)
