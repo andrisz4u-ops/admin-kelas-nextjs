@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { rateLimitDistributed, getClientIp } from "@/lib/rateLimit"
-import { hasActiveSession, validateProfilePhotoUrl } from "@/lib/security"
+import { hasActiveSession, validateProfilePhotoUrl, detectImageMimeFromBuffer, MAX_IMAGE_BYTES } from "@/lib/security"
 import { getWIBDateParts, parseToUTCMidnight } from "@/lib/dateUtils"
 
 const MAX_BACKUP_PAYLOAD_BYTES = 15 * 1024 * 1024 // 15 MB
@@ -12,6 +12,32 @@ function safeDateUTC(val: unknown): Date | null {
     if (!val) return null
     const d = parseToUTCMidnight(String(val))
     return Number.isNaN(d.getTime()) ? null : d
+}
+
+function safeFiniteNumber(val: unknown, fallback: number): number {
+    if (val === null || val === undefined || val === "") return fallback
+    const n = Number(val)
+    return Number.isFinite(n) ? n : fallback
+}
+
+function safeNullableFiniteNumber(val: unknown): number | null {
+    if (val === null || val === undefined || val === "") return null
+    const n = Number(val)
+    return Number.isFinite(n) ? n : null
+}
+
+function sanitizeRestoredSignatureDataUrl(val: unknown): string | null {
+    if (!val || typeof val !== "string") return null
+    const trimmed = val.trim()
+    if (!trimmed) return null
+    const match = trimmed.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i)
+    if (!match) return null
+    const cleanBase64 = match[2].replace(/\s+/g, "")
+    const buffer = Buffer.from(cleanBase64, "base64")
+    if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) return null
+    const detectedMime = detectImageMimeFromBuffer(buffer)
+    if (!detectedMime) return null
+    return `data:${detectedMime};base64,${cleanBase64}`
 }
 
 function sanitizeRestoredLogoUrl(val: unknown): string | null | undefined {
@@ -121,6 +147,17 @@ export async function POST(request: NextRequest) {
                 error: "Terlalu banyak permintaan maintenance database. Silakan tunggu 1 menit.",
                 reset: limiter.reset
             }, { status: 429 })
+        }
+
+        const contentLengthHeader = request.headers.get("content-length")
+        if (contentLengthHeader) {
+            const contentLength = Number(contentLengthHeader)
+            if (Number.isFinite(contentLength) && contentLength > MAX_BACKUP_PAYLOAD_BYTES) {
+                return NextResponse.json(
+                    { error: "Ukuran payload backup melebihi batas maksimal 15 MB." },
+                    { status: 413 }
+                )
+            }
         }
 
         const body = await request.json()
@@ -276,6 +313,22 @@ export async function POST(request: NextRequest) {
                     }) ?? Promise.resolve([]),
                 ])
 
+                const userIdToUsername: Record<string, string> = {}
+                for (const u of users) {
+                    if (u.id && u.username) {
+                        userIdToUsername[u.id] = u.username
+                    }
+                }
+
+                const exportedAbsensiGuru = absensiGuru.map((g) => ({
+                    ...g,
+                    username: userIdToUsername[g.userId] ?? null,
+                }))
+                const exportedNilaiAuditLog = nilaiAuditLog.map((l) => ({
+                    ...l,
+                    username: userIdToUsername[l.userId] ?? null,
+                }))
+
                 const backup = {
                     appName: `Administrasi Wali Kelas ${schoolSettings?.namaSekolah || "SDN 2 Nangerang"}`,
                     exportDate: new Date().toISOString(),
@@ -315,10 +368,11 @@ export async function POST(request: NextRequest) {
                         kalenderEvent,
                         riwayatKelas,
                         jadwalPelajaran,
-                        nilaiAuditLog,
-                        absensiGuru,
+                        nilaiAuditLog: exportedNilaiAuditLog,
+                        absensiGuru: exportedAbsensiGuru,
                         activityLog,
                         users,
+                        userIdToUsername,
                     },
                 }
 
@@ -451,9 +505,9 @@ export async function POST(request: NextRequest) {
                         }
 
                         if (schoolRow && typeof schoolRow.namaSekolah === "string") {
-                            const rawBf = Number(schoolRow.bobotFormatif)
-                            const rawBsts = Number(schoolRow.bobotSts)
-                            const rawBsas = Number(schoolRow.bobotSas)
+                            const rawBf = safeFiniteNumber(schoolRow.bobotFormatif, -1)
+                            const rawBsts = safeFiniteNumber(schoolRow.bobotSts, -1)
+                            const rawBsas = safeFiniteNumber(schoolRow.bobotSas, -1)
                             const weightsValid =
                                 Number.isInteger(rawBf) &&
                                 Number.isInteger(rawBsts) &&
@@ -465,6 +519,9 @@ export async function POST(request: NextRequest) {
                             const bobotFormatif = weightsValid ? rawBf : 60
                             const bobotSts = weightsValid ? rawBsts : 20
                             const bobotSas = weightsValid ? rawBsas : 20
+                            const rawKkm = safeFiniteNumber(schoolRow.kkm, 70)
+                            const validKkm = rawKkm >= 1 && rawKkm <= 100 ? Math.round(rawKkm) : 70
+                            const validSemester = safeFiniteNumber(schoolRow.semesterAktif, 1) === 2 ? 2 : 1
                             const logoSekolahUrl = sanitizeRestoredLogoUrl(schoolRow.logoSekolahUrl)
                             const logoPemdaUrl = sanitizeRestoredLogoUrl(schoolRow.logoPemdaUrl)
 
@@ -481,8 +538,8 @@ export async function POST(request: NextRequest) {
                                     ...(logoSekolahUrl !== undefined ? { logoSekolahUrl } : {}),
                                     ...(logoPemdaUrl !== undefined ? { logoPemdaUrl } : {}),
                                     tahunAjaran: schoolRow.tahunAjaran ? String(schoolRow.tahunAjaran) : "2026/2027",
-                                    semesterAktif: Number(schoolRow.semesterAktif) === 2 ? 2 : 1,
-                                    kkm: Number(schoolRow.kkm) >= 1 && Number(schoolRow.kkm) <= 100 ? Number(schoolRow.kkm) : 70,
+                                    semesterAktif: validSemester,
+                                    kkm: validKkm,
                                     bobotFormatif,
                                     bobotSts,
                                     bobotSas,
@@ -499,8 +556,8 @@ export async function POST(request: NextRequest) {
                                     logoSekolahUrl: logoSekolahUrl ?? null,
                                     logoPemdaUrl: logoPemdaUrl ?? null,
                                     tahunAjaran: schoolRow.tahunAjaran ? String(schoolRow.tahunAjaran) : "2026/2027",
-                                    semesterAktif: Number(schoolRow.semesterAktif) === 2 ? 2 : 1,
-                                    kkm: Number(schoolRow.kkm) >= 1 && Number(schoolRow.kkm) <= 100 ? Number(schoolRow.kkm) : 70,
+                                    semesterAktif: validSemester,
+                                    kkm: validKkm,
                                     bobotFormatif,
                                     bobotSts,
                                     bobotSas,
@@ -511,8 +568,8 @@ export async function POST(request: NextRequest) {
 
                         if (waliRows.length > 0) {
                             for (const w of waliRows) {
-                                const k = Number(w.kelas)
-                                if (k >= 1 && k <= 6 && typeof w.nama === "string") {
+                                const k = safeFiniteNumber(w.kelas, 0)
+                                if (Number.isInteger(k) && k >= 1 && k <= 6 && typeof w.nama === "string") {
                                     await tx.waliKelas.upsert({
                                         where: { kelas: k },
                                         update: { nama: w.nama, nip: w.nip ? String(w.nip) : null },
@@ -526,11 +583,14 @@ export async function POST(request: NextRequest) {
                         if (mapelRows.length > 0) {
                             const res = await tx.mapelKelas.createMany({
                                 data: mapelRows
-                                    .filter((m) => Number(m.kelas) >= 1 && Number(m.kelas) <= 6 && m.mapelCode && m.namaMapel)
+                                    .filter((m) => {
+                                        const k = safeFiniteNumber(m.kelas, 0)
+                                        return Number.isInteger(k) && k >= 1 && k <= 6 && Boolean(m.mapelCode) && Boolean(m.namaMapel)
+                                    })
                                     .map((m) => {
-                                        const kkmVal = m.kkm !== null && m.kkm !== undefined ? Number(m.kkm) : null
+                                        const kkmVal = safeNullableFiniteNumber(m.kkm)
                                         return {
-                                            kelas: Number(m.kelas),
+                                            kelas: safeFiniteNumber(m.kelas, 1),
                                             mapelCode: String(m.mapelCode),
                                             namaMapel: String(m.namaMapel),
                                             kkm: kkmVal !== null && Number.isInteger(kkmVal) && kkmVal >= 1 && kkmVal <= 100 ? kkmVal : null,
@@ -543,12 +603,15 @@ export async function POST(request: NextRequest) {
 
                         if (tpRows.length > 0 && tx.tujuanPembelajaran?.createMany) {
                             const validTp = tpRows
-                                .filter((t) => Number(t.kelas) >= 1 && Number(t.kelas) <= 6 && t.mapel && t.kode && t.deskripsi)
+                                .filter((t) => {
+                                    const k = safeFiniteNumber(t.kelas, 0)
+                                    return Number.isInteger(k) && k >= 1 && k <= 6 && Boolean(t.mapel) && Boolean(t.kode) && Boolean(t.deskripsi)
+                                })
                                 .map((t) => ({
                                     ...(t.id ? { id: String(t.id) } : {}),
-                                    kelas: Number(t.kelas),
+                                    kelas: safeFiniteNumber(t.kelas, 1),
                                     mapel: String(t.mapel),
-                                    semester: Number(t.semester) === 2 ? 2 : 1,
+                                    semester: safeFiniteNumber(t.semester, 1) === 2 ? 2 : 1,
                                     kode: String(t.kode),
                                     deskripsi: String(t.deskripsi),
                                 }))
@@ -570,7 +633,7 @@ export async function POST(request: NextRequest) {
                                         nis: String(s.nis),
                                         nama: String(s.nama),
                                         jenisKelamin: String(s.jenisKelamin || "L"),
-                                        kelas: Number(s.kelas ?? 1),
+                                        kelas: Math.trunc(safeFiniteNumber(s.kelas, 1)),
                                         alamat: s.alamat ? String(s.alamat) : null,
                                         namaOrtu: s.namaOrtu ? String(s.namaOrtu) : null,
                                         noHp: s.noHp ? String(s.noHp) : null,
@@ -616,7 +679,7 @@ export async function POST(request: NextRequest) {
                                     return {
                                         id: String(e.id),
                                         tahunAjaran: String(e.tahunAjaran),
-                                        semester: e.semester ? Number(e.semester) : null,
+                                        semester: safeNullableFiniteNumber(e.semester),
                                         tanggalMulai: tm,
                                         tanggalSelesai: e.tanggalSelesai ? safeDateUTC(e.tanggalSelesai) : null,
                                         judul: String(e.judul),
@@ -638,16 +701,20 @@ export async function POST(request: NextRequest) {
                         if (jadwalRows.length > 0) {
                             const res = await tx.jadwalPelajaran.createMany({
                                 data: jadwalRows
-                                    .filter((j) => j.kelas && j.hari && j.jamKe !== undefined && j.waktu && j.mapel)
+                                    .filter((j) => {
+                                        const k = safeFiniteNumber(j.kelas, 0)
+                                        const jam = safeNullableFiniteNumber(j.jamKe)
+                                        return Number.isInteger(k) && k >= 1 && k <= 6 && jam !== null && Boolean(j.hari) && Boolean(j.waktu) && Boolean(j.mapel)
+                                    })
                                     .map((j) => ({
-                                        kelas: Number(j.kelas),
+                                        kelas: Math.trunc(safeFiniteNumber(j.kelas, 1)),
                                         hari: String(j.hari),
-                                        jamKe: Number(j.jamKe),
+                                        jamKe: Math.trunc(safeFiniteNumber(j.jamKe, 1)),
                                         waktu: String(j.waktu),
                                         mapel: String(j.mapel),
                                         guru: j.guru ? String(j.guru) : null,
                                         tahunAjaran: j.tahunAjaran ? String(j.tahunAjaran) : "2026/2027",
-                                        semester: Number(j.semester || 1),
+                                        semester: safeFiniteNumber(j.semester, 1) === 2 ? 2 : 1,
                                     })),
                                 skipDuplicates: true,
                             })
@@ -683,7 +750,7 @@ export async function POST(request: NextRequest) {
                                     if (!siswaId || !r.tahunAjaran) return null
                                     return {
                                         siswaId,
-                                        kelas: Number(r.kelas ?? 1),
+                                        kelas: Math.trunc(safeFiniteNumber(r.kelas, 1)),
                                         tahunAjaran: String(r.tahunAjaran),
                                         status: r.status ? String(r.status) : "aktif",
                                     }
@@ -706,11 +773,11 @@ export async function POST(request: NextRequest) {
                                     if (!siswaId || !tanggal || !a.status) return null
                                     return {
                                         siswaId,
-                                        kelas: Number(a.kelas ?? 1),
+                                        kelas: Math.trunc(safeFiniteNumber(a.kelas, 1)),
                                         tanggal,
                                         status: String(a.status),
                                         tahunAjaran: a.tahunAjaran ? String(a.tahunAjaran) : "2026/2027",
-                                        semester: Number(a.semester || 1),
+                                        semester: safeFiniteNumber(a.semester, 1) === 2 ? 2 : 1,
                                     }
                                 })
                                 .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -727,13 +794,13 @@ export async function POST(request: NextRequest) {
                             const validNilai = nilaiRows
                                 .map((n) => {
                                     const siswaId = resolveSiswaId(n.siswaId)
-                                    const num = Number(n.nilai)
-                                    if (!siswaId || !n.mapel || !n.jenisNilai || !Number.isFinite(num)) return null
+                                    const num = safeNullableFiniteNumber(n.nilai)
+                                    if (!siswaId || !n.mapel || !n.jenisNilai || num === null) return null
                                     return {
                                         siswaId,
-                                        kelas: Number(n.kelas ?? 1),
+                                        kelas: Math.trunc(safeFiniteNumber(n.kelas, 1)),
                                         tahunAjaran: n.tahunAjaran ? String(n.tahunAjaran) : "2026/2027",
-                                        semester: Number(n.semester || 1),
+                                        semester: safeFiniteNumber(n.semester, 1) === 2 ? 2 : 1,
                                         mapel: String(n.mapel),
                                         jenisNilai: String(n.jenisNilai),
                                         nilai: num,
@@ -753,10 +820,11 @@ export async function POST(request: NextRequest) {
                             const validJurnal = jurnalRows
                                 .map((j) => {
                                     const tanggal = safeDateUTC(j.tanggal)
-                                    if (!j.id || !j.kelas || !tanggal || !j.mapel || !j.materi) return null
+                                    const kelasNum = safeFiniteNumber(j.kelas, 0)
+                                    if (!j.id || kelasNum < 1 || kelasNum > 6 || !tanggal || !j.mapel || !j.materi) return null
                                     return {
                                         id: String(j.id),
-                                        kelas: Number(j.kelas),
+                                        kelas: Math.trunc(kelasNum),
                                         tanggal,
                                         jamKe: String(j.jamKe || "1"),
                                         mapel: String(j.mapel),
@@ -765,14 +833,14 @@ export async function POST(request: NextRequest) {
                                         catatan: j.catatan ? String(j.catatan) : null,
                                         siswaAbsen: j.siswaAbsen ? String(j.siswaAbsen) : null,
                                         kategori: j.kategori ? String(j.kategori) : "KBM",
-                                        jmlSakit: Number(j.jmlSakit ?? 0),
-                                        jmlIzin: Number(j.jmlIzin ?? 0),
-                                        jmlAlpha: Number(j.jmlAlpha ?? 0),
-                                        jmlHadir: j.jmlHadir !== null && j.jmlHadir !== undefined ? Number(j.jmlHadir) : null,
-                                        jmlTdkHadir: Number(j.jmlTdkHadir ?? 0),
+                                        jmlSakit: Math.max(0, Math.trunc(safeFiniteNumber(j.jmlSakit, 0))),
+                                        jmlIzin: Math.max(0, Math.trunc(safeFiniteNumber(j.jmlIzin, 0))),
+                                        jmlAlpha: Math.max(0, Math.trunc(safeFiniteNumber(j.jmlAlpha, 0))),
+                                        jmlHadir: safeNullableFiniteNumber(j.jmlHadir),
+                                        jmlTdkHadir: Math.max(0, Math.trunc(safeFiniteNumber(j.jmlTdkHadir, 0))),
                                         paraf: j.paraf ? String(j.paraf) : null,
                                         tahunAjaran: j.tahunAjaran ? String(j.tahunAjaran) : "2026/2027",
-                                        semester: Number(j.semester || 1),
+                                        semester: safeFiniteNumber(j.semester, 1) === 2 ? 2 : 1,
                                     }
                                 })
                                 .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -794,11 +862,11 @@ export async function POST(request: NextRequest) {
                                         judul: String(b.judul),
                                         penulis: String(b.penulis),
                                         penerbit: b.penerbit ? String(b.penerbit) : null,
-                                        tahunTerbit: b.tahunTerbit ? Number(b.tahunTerbit) : null,
+                                        tahunTerbit: safeNullableFiniteNumber(b.tahunTerbit),
                                         isbn: b.isbn ? String(b.isbn) : null,
                                         kategori: String(b.kategori || "Pelajaran"),
-                                        kelas: b.kelas ? Number(b.kelas) : null,
-                                        jumlahCopy: Number(b.jumlahCopy || 1),
+                                        kelas: safeNullableFiniteNumber(b.kelas),
+                                        jumlahCopy: Math.max(1, Math.trunc(safeFiniteNumber(b.jumlahCopy, 1))),
                                         lokasi: b.lokasi ? String(b.lokasi) : null,
                                     })),
                                 skipDuplicates: true,
@@ -822,13 +890,13 @@ export async function POST(request: NextRequest) {
                                         bukuId,
                                         siswaId: resolveSiswaId(p.siswaId),
                                         namaPeminjam: String(p.namaPeminjam),
-                                        kelas: p.kelas !== null && p.kelas !== undefined ? Number(p.kelas) : null,
+                                        kelas: safeNullableFiniteNumber(p.kelas),
                                         tanggalPinjam,
                                         jatuhTempo,
                                         tanggalKembali: p.tanggalKembali ? safeDateUTC(p.tanggalKembali) : null,
-                                        jumlah: Number(p.jumlah || 1),
+                                        jumlah: Math.max(1, Math.trunc(safeFiniteNumber(p.jumlah, 1))),
                                         status: p.status ? String(p.status) : "dipinjam",
-                                        denda: Number(p.denda || 0),
+                                        denda: Math.max(0, safeFiniteNumber(p.denda, 0)),
                                         catatan: p.catatan ? String(p.catatan) : null,
                                     }
                                 })
@@ -854,14 +922,14 @@ export async function POST(request: NextRequest) {
                                         nomorRegister: a.nomorRegister ? String(a.nomorRegister) : null,
                                         kib: String(a.kib),
                                         kategori: String(a.kategori || "Lainnya"),
-                                        jumlah: Number(a.jumlah || 1),
+                                        jumlah: Math.max(1, Math.trunc(safeFiniteNumber(a.jumlah, 1))),
                                         kondisi: String(a.kondisi || "Baik"),
                                         lokasi: a.lokasi ? String(a.lokasi) : null,
-                                        tahunPerolehan: Number(a.tahunPerolehan || wibYear),
+                                        tahunPerolehan: Math.trunc(safeFiniteNumber(a.tahunPerolehan, wibYear)),
                                         sumberDana: String(a.sumberDana || "BOS Reguler"),
-                                        hargaPerolehan: Number(a.hargaPerolehan || 0),
-                                        nilaiPerUnit: a.nilaiPerUnit !== null && a.nilaiPerUnit !== undefined ? Number(a.nilaiPerUnit) : null,
-                                        umurEkonomis: a.umurEkonomis !== null && a.umurEkonomis !== undefined ? Number(a.umurEkonomis) : null,
+                                        hargaPerolehan: Math.max(0, safeFiniteNumber(a.hargaPerolehan, 0)),
+                                        nilaiPerUnit: safeNullableFiniteNumber(a.nilaiPerUnit),
+                                        umurEkonomis: safeNullableFiniteNumber(a.umurEkonomis),
                                         statusAset: a.statusAset ? String(a.statusAset) : "aktif",
                                         buktiKepemilikan: a.buktiKepemilikan ? String(a.buktiKepemilikan) : null,
                                         tanggalBeli: a.tanggalBeli ? safeDateUTC(a.tanggalBeli) : null,
@@ -870,6 +938,45 @@ export async function POST(request: NextRequest) {
                                 skipDuplicates: true,
                             })
                             applied += res.count
+                        }
+
+                        // Resolve DB User IDs by exact CUID first, then fallback via username -> dbUser.id for disaster recovery
+                        const backupUserIdToUsername = new Map<string, string>()
+                        if (d.userIdToUsername && typeof d.userIdToUsername === "object" && !Array.isArray(d.userIdToUsername)) {
+                            for (const [uid, uname] of Object.entries(d.userIdToUsername as Record<string, unknown>)) {
+                                if (uid && typeof uname === "string" && uname.trim()) {
+                                    backupUserIdToUsername.set(uid, uname.trim())
+                                }
+                            }
+                        }
+                        for (const u of arr("users")) {
+                            if (u.id && typeof u.username === "string" && u.username.trim()) {
+                                backupUserIdToUsername.set(String(u.id), u.username.trim())
+                            }
+                        }
+
+                        let resolveUserId: (rawUserId: unknown, rawUsername?: unknown) => string | null = () => null
+                        if (mutasiAsetRows.length > 0 || absensiGuruRows.length > 0 || nilaiAuditRows.length > 0) {
+                            const dbUsers = (await tx.user?.findMany?.({ select: { id: true, username: true } })) ?? []
+                            const validUserIdSet = new Set(dbUsers.map((u) => u.id))
+                            const usernameToDbId = new Map<string, string>()
+                            for (const u of dbUsers) {
+                                if (u.username) usernameToDbId.set(u.username, u.id)
+                            }
+                            resolveUserId = (rawUserId: unknown, rawUsername?: unknown): string | null => {
+                                const uidStr = rawUserId ? String(rawUserId) : ""
+                                if (uidStr && validUserIdSet.has(uidStr)) {
+                                    return uidStr
+                                }
+                                if (typeof rawUsername === "string" && rawUsername.trim() && usernameToDbId.has(rawUsername.trim())) {
+                                    return usernameToDbId.get(rawUsername.trim())!
+                                }
+                                const mappedUsername = uidStr ? backupUserIdToUsername.get(uidStr) : undefined
+                                if (mappedUsername && usernameToDbId.has(mappedUsername)) {
+                                    return usernameToDbId.get(mappedUsername)!
+                                }
+                                return null
+                            }
                         }
 
                         if (mutasiAsetRows.length > 0 && tx.mutasiAset?.createMany) {
@@ -891,7 +998,7 @@ export async function POST(request: NextRequest) {
                                         kondisiBaru: m.kondisiBaru ? String(m.kondisiBaru) : null,
                                         nomorBeritaAcara: m.nomorBeritaAcara ? String(m.nomorBeritaAcara) : null,
                                         keterangan: m.keterangan ? String(m.keterangan) : null,
-                                        userId: m.userId ? String(m.userId) : null,
+                                        userId: resolveUserId(m.userId, m.username),
                                     }
                                 })
                                 .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -905,15 +1012,12 @@ export async function POST(request: NextRequest) {
                         }
 
                         if (absensiGuruRows.length > 0 || nilaiAuditRows.length > 0) {
-                            const dbUsers = (await tx.user?.findMany?.({ select: { id: true } })) ?? []
-                            const validUserIdSet = new Set(dbUsers.map((u) => u.id))
-
                             if (absensiGuruRows.length > 0 && tx.absensiGuru?.createMany) {
                                 const validAbsensiGuru = absensiGuruRows
                                     .map((g) => {
-                                        const userId = g.userId ? String(g.userId) : ""
+                                        const userId = resolveUserId(g.userId, g.username)
                                         const tanggal = safeDateUTC(g.tanggal)
-                                        if (!userId || !validUserIdSet.has(userId) || !tanggal) return null
+                                        if (!userId || !tanggal) return null
                                         return {
                                             ...(g.id ? { id: String(g.id) } : {}),
                                             userId,
@@ -921,9 +1025,9 @@ export async function POST(request: NextRequest) {
                                             status: g.status ? String(g.status) : "H",
                                             keterangan: g.keterangan ? String(g.keterangan) : null,
                                             waktuDatang: g.waktuDatang ? String(g.waktuDatang) : null,
-                                            ttdDatang: g.ttdDatang ? String(g.ttdDatang) : null,
+                                            ttdDatang: sanitizeRestoredSignatureDataUrl(g.ttdDatang),
                                             waktuPulang: g.waktuPulang ? String(g.waktuPulang) : null,
-                                            ttdPulang: g.ttdPulang ? String(g.ttdPulang) : null,
+                                            ttdPulang: sanitizeRestoredSignatureDataUrl(g.ttdPulang),
                                         }
                                     })
                                     .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -939,22 +1043,20 @@ export async function POST(request: NextRequest) {
                             if (nilaiAuditRows.length > 0 && tx.nilaiAuditLog?.createMany) {
                                 const validAuditLogs = nilaiAuditRows
                                     .map((l) => {
-                                        const userId = l.userId ? String(l.userId) : ""
+                                        const userId = resolveUserId(l.userId, l.username)
                                         const siswaId = resolveSiswaId(l.siswaId)
-                                        const nilaiBaru = Number(l.nilaiBaru)
-                                        if (!userId || !validUserIdSet.has(userId) || !siswaId || !l.mapel || !l.jenisNilai || !Number.isFinite(nilaiBaru)) {
+                                        const nilaiBaru = safeNullableFiniteNumber(l.nilaiBaru)
+                                        if (!userId || !siswaId || !l.mapel || !l.jenisNilai || nilaiBaru === null) {
                                             return null
                                         }
-                                        const nilaiLama = l.nilaiLama !== null && l.nilaiLama !== undefined && Number.isFinite(Number(l.nilaiLama))
-                                            ? Number(l.nilaiLama)
-                                            : null
+                                        const nilaiLama = safeNullableFiniteNumber(l.nilaiLama)
                                         return {
                                             ...(l.id ? { id: String(l.id) } : {}),
                                             userId,
                                             siswaId,
-                                            kelas: Number(l.kelas ?? 1),
+                                            kelas: Math.trunc(safeFiniteNumber(l.kelas, 1)),
                                             tahunAjaran: l.tahunAjaran ? String(l.tahunAjaran) : "2026/2027",
-                                            semester: Number(l.semester || 1),
+                                            semester: safeFiniteNumber(l.semester, 1) === 2 ? 2 : 1,
                                             mapel: String(l.mapel),
                                             jenisNilai: String(l.jenisNilai),
                                             nilaiLama,

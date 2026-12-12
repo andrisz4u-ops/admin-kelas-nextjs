@@ -1,8 +1,64 @@
 import type { NextAuthOptions } from "next-auth"
 import CredentialsProvider from "next-auth/providers/credentials"
+import crypto from "crypto"
 import { prisma } from "./prisma"
 import bcrypt from "bcryptjs"
-import { rateLimitDistributed } from "./rateLimit"
+import { rateLimitDistributed, getClientIp } from "./rateLimit"
+
+const TOKEN_VERSION_PROOF_TTL_SEC = 120
+
+function getNextAuthSecret(): string {
+    const secret = process.env.NEXTAUTH_SECRET?.trim()
+    if (!secret) {
+        throw new Error("NEXTAUTH_SECRET environment variable is required")
+    }
+    return secret
+}
+
+export function signTokenVersionProof(userId: string, tokenVersion: number): string {
+    const exp = Math.floor(Date.now() / 1000) + TOKEN_VERSION_PROOF_TTL_SEC
+    const payload = `${userId}:${tokenVersion}:${exp}`
+    const sig = crypto.createHmac("sha256", getNextAuthSecret()).update(payload).digest("hex")
+    return `${exp}.${sig}`
+}
+
+export function verifyTokenVersionProof(userId: string, tokenVersion: number, proof: unknown): boolean {
+    if (typeof proof !== "string" || !userId || !Number.isInteger(tokenVersion)) {
+        return false
+    }
+    const dotIdx = proof.indexOf(".")
+    if (dotIdx <= 0) {
+        return false
+    }
+    const expStr = proof.slice(0, dotIdx)
+    const sigHex = proof.slice(dotIdx + 1)
+    const exp = Number(expStr)
+    if (!Number.isInteger(exp) || exp < Math.floor(Date.now() / 1000)) {
+        return false
+    }
+    if (!/^[0-9a-f]{64}$/i.test(sigHex)) {
+        return false
+    }
+
+    let secret: string
+    try {
+        secret = getNextAuthSecret()
+    } catch {
+        return false
+    }
+
+    const expectedHex = crypto
+        .createHmac("sha256", secret)
+        .update(`${userId}:${tokenVersion}:${exp}`)
+        .digest("hex")
+
+    const providedBuf = Buffer.from(sigHex, "hex")
+    const expectedBuf = Buffer.from(expectedHex, "hex")
+    if (providedBuf.length !== expectedBuf.length) {
+        return false
+    }
+    return crypto.timingSafeEqual(providedBuf, expectedBuf)
+}
 
 export const authOptions: NextAuthOptions = {
     providers: [
@@ -17,19 +73,13 @@ export const authOptions: NextAuthOptions = {
                     return null
                 }
 
-                // Capture IP address
-                let ip = "unknown"
-                if (req?.headers) {
-                    const headers = req.headers as Record<string, string | undefined> & { get?: (key: string) => string | null }
-                    ip = headers.get?.("x-forwarded-for") ||
-                        headers["x-forwarded-for"] ||
-                        headers.get?.("x-real-ip") ||
-                        headers["x-real-ip"] ||
-                        "unknown"
+                // Capture IP address via shared helper
+                const ip = req?.headers ? getClientIp(req) : "unknown"
 
-                    if (ip.includes(",")) {
-                        ip = ip.split(",")[0].trim()
-                    }
+                // Secondary per-IP rate limit to block password spraying across usernames
+                const ipLimiter = await rateLimitDistributed(`login-ip:${ip}`, 25, 15 * 60 * 1000)
+                if (!ipLimiter.success) {
+                    throw new Error("Terlalu banyak percobaan login dari jaringan Anda. Silakan coba lagi dalam beberapa menit.")
                 }
 
                 const limiter = await rateLimitDistributed(`login:${ip}:${credentials.username}`, 10, 60 * 1000)
@@ -103,9 +153,15 @@ export const authOptions: NextAuthOptions = {
                         token.fotoProfilUrl = session.fotoProfilUrl
                     }
                 }
-                if (typeof session.tokenVersion === "number") {
+                if (
+                    typeof session.tokenVersion === "number" &&
+                    token.id &&
+                    verifyTokenVersionProof(String(token.id), session.tokenVersion, session.versionProof)
+                ) {
                     token.tokenVersion = session.tokenVersion
                 }
+                // Force immediate DB check on session update
+                token.lastCheckedAt = 0
             }
             // Periodically verify active status & tokenVersion (every 60s) to enforce soft-delete & password revocation
             const lastChecked = typeof token.lastCheckedAt === "number" ? token.lastCheckedAt : 0

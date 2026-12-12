@@ -125,6 +125,14 @@ export async function POST(request: NextRequest) {
             bodySemester,
         })
 
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Menyimpan presensi kelas ${targetKelas} (${result.count} entri)`,
+            metadata: { kelas: targetKelas, count: result.count },
+            ipAddress: extractRequestIp(request.headers),
+        })
+
         return NextResponse.json({ success: true, count: result.count })
     } catch (error) {
         console.error("Error saving absensi:", error)

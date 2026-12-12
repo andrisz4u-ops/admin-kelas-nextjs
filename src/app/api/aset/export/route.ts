@@ -106,18 +106,22 @@ export async function GET() {
             let totalNilaiBuku = 0
             let totalUnit = 0
             rows.forEach((aset, idx) => {
+                const isDihapuskan = aset.statusAset === "dihapuskan"
                 const rowTotalNilai = (aset.hargaPerolehan || 0) * (aset.jumlah || 1)
                 const dep = computeAssetDepreciation(aset)
-                totalNilai += rowTotalNilai
-                totalNilaiBuku += dep.nilaiBukuTotal
-                totalUnit += aset.jumlah || 0
+                if (!isDihapuskan) {
+                    totalNilai += rowTotalNilai
+                    totalNilaiBuku += dep.nilaiBukuTotal
+                    totalUnit += aset.jumlah || 0
+                }
 
                 const kodeBarangLabel = aset.kodeBarang
                     ? (aset.nomorRegister ? `${aset.kodeBarang} / ${aset.nomorRegister}` : aset.kodeBarang)
                     : (aset.nomorRegister ? `Reg. ${aset.nomorRegister}` : "-")
                 const umurLabel = dep.umurEkonomis !== null ? `${dep.umurEkonomis} thn` : "Tidak Menyusut"
-                const ketText = aset.statusAset === "dihapuskan"
-                    ? `[DIHAPUSKAN] ${aset.keterangan || ""}`.trim()
+                const kondisiLabel = isDihapuskan ? `${aset.kondisi} (Dihapuskan)` : aset.kondisi
+                const ketText = isDihapuskan
+                    ? `Dihapuskan${aset.keterangan && aset.keterangan !== "-" ? ` — ${aset.keterangan}` : ""}`
                     : (aset.keterangan || "-")
 
                 const r = ws.addRow([
@@ -126,7 +130,7 @@ export async function GET() {
                     sanitizeExcelCell(aset.namaAset),
                     sanitizeExcelCell(aset.kategori),
                     aset.jumlah,
-                    sanitizeExcelCell(aset.kondisi),
+                    sanitizeExcelCell(kondisiLabel),
                     sanitizeExcelCell(aset.lokasi || "-"),
                     aset.tahunPerolehan,
                     sanitizeExcelCell(aset.sumberDana),
@@ -140,7 +144,9 @@ export async function GET() {
                     sanitizeExcelCell(aset.buktiKepemilikan || "-"),
                     sanitizeExcelCell(ketText),
                 ])
-                r.font = { name: "Arial", size: 9 }
+                r.font = isDihapuskan
+                    ? { name: "Arial", size: 9, italic: true, color: { argb: "FF64748B" } }
+                    : { name: "Arial", size: 9 }
                 r.getCell(10).numFmt = "#,##0"
                 r.getCell(11).numFmt = "#,##0"
                 r.getCell(14).numFmt = "#,##0"

@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/auth"
 import { parseToUTCMidnight } from "@/lib/dateUtils"
 import { getDefaultAcademicYear } from "@/lib/academicYear"
 import { checkAcademicWriteAccess, hasActiveSession } from "@/lib/security"
+import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 export const dynamic = 'force-dynamic'
 
@@ -123,6 +124,8 @@ export async function POST(request: NextRequest) {
 
         const body = await request.json()
 
+        const canEditParaf = userRole === "admin" || userRole === "kepsek" || userRole === "pengawas"
+
         // Batch creation support
         if (Array.isArray(body)) {
             if (body.length === 0) {
@@ -137,6 +140,10 @@ export async function POST(request: NextRequest) {
                 const itemKelas = parseInt(String(item.kelas), 10)
                 if (!item.tanggal || !item.jamKe || !item.mapel) {
                     return NextResponse.json({ error: "Field tanggal, jamKe, dan mapel wajib diisi" }, { status: 400 })
+                }
+                const parsedItemTanggal = parseToUTCMidnight(item.tanggal)
+                if (Number.isNaN(parsedItemTanggal.getTime())) {
+                    return NextResponse.json({ error: "Format tanggal jurnal tidak valid" }, { status: 400 })
                 }
                 const access = checkAcademicWriteAccess(session.user, itemKelas, item.mapel)
                 if (!access.allowed) {
@@ -169,7 +176,7 @@ export async function POST(request: NextRequest) {
                             jmlAlpha: toNonNegInt(item.jmlAlpha, 0),
                             jmlHadir: toNullableNonNegInt(item.jmlHadir),
                             jmlTdkHadir: toNonNegInt(item.jmlTdkHadir, 0),
-                            paraf: item.paraf || null,
+                            paraf: canEditParaf ? (item.paraf || null) : "",
                             kelas: parseInt(String(item.kelas), 10),
                             tahunAjaran,
                             semester,
@@ -177,6 +184,15 @@ export async function POST(request: NextRequest) {
                     })
                 })
             )
+
+            await logActivity({
+                userId: session.user.id,
+                action: "CREATE",
+                details: `Membuat ${createdList.length} entri jurnal mengajar (batch)`,
+                metadata: { count: createdList.length },
+                ipAddress: extractRequestIp(request.headers),
+            })
+
             return NextResponse.json(createdList, { status: 201 })
         }
 
@@ -211,6 +227,9 @@ export async function POST(request: NextRequest) {
         }
 
         const parsedTanggal = parseToUTCMidnight(tanggal)
+        if (Number.isNaN(parsedTanggal.getTime())) {
+            return NextResponse.json({ error: "Format tanggal jurnal tidak valid" }, { status: 400 })
+        }
         const autoDetected = determineTahunAjaranSemester(parsedTanggal)
         const finalTahunAjaran = bodyTahunAjaran || autoDetected.tahunAjaran || defaultTahunAjaran
         const rawBodySem = bodySemester !== undefined && bodySemester !== null && bodySemester !== ""
@@ -233,11 +252,19 @@ export async function POST(request: NextRequest) {
                 jmlAlpha: toNonNegInt(jmlAlpha, 0),
                 jmlHadir: toNullableNonNegInt(jmlHadir),
                 jmlTdkHadir: toNonNegInt(jmlTdkHadir, 0),
-                paraf: paraf || null,
+                paraf: canEditParaf ? (paraf || null) : "",
                 kelas: targetKelas,
                 tahunAjaran: finalTahunAjaran,
                 semester: finalSemester,
             },
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "CREATE",
+            details: `Membuat jurnal mengajar kelas ${targetKelas} (${String(mapel)})`,
+            metadata: { jurnalId: jurnal.id, kelas: targetKelas, mapel: String(mapel) },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json(jurnal, { status: 201 })

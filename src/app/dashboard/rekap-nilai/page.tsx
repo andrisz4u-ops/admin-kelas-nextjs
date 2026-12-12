@@ -397,10 +397,15 @@ export default function RekapNilaiPage() {
                 <h2 className="text-sm font-bold uppercase mt-2 text-slate-900">
                     {viewMode === "detail" && selectedMapel
                         ? `Rincian Nilai ${getMapelDisplayName(kelas, selectedMapel)} — Kelas ${kelas}`
-                        : `Leger Rekapitulasi Nilai Siswa Kelas ${kelas}`}
+                        : viewMode === "deskripsi" && selectedMapel
+                            ? `Daftar Deskripsi Capaian Kompetensi (Rapor) — ${getMapelDisplayName(kelas, selectedMapel)} — Kelas ${kelas}`
+                            : viewMode === "deskripsi"
+                                ? `Daftar Deskripsi Capaian Kompetensi (Rapor) — Kelas ${kelas}`
+                                : `Leger Rekapitulasi Nilai Siswa Kelas ${kelas}`}
                 </h2>
                 <p className="text-xs text-slate-700 mt-0.5">
-                    Semester {semester} • Tahun Ajaran {tahunAjaran} • KKM {KKM}
+                    Semester {semester} • Tahun Ajaran {tahunAjaran} • KKTP{" "}
+                    {selectedMapel && (viewMode === "detail" || viewMode === "deskripsi") ? activeMapelKkm : KKM}
                 </p>
             </div>
 
@@ -532,9 +537,15 @@ export default function RekapNilaiPage() {
                 </div>
 
                 {/* View Mode Switcher */}
-                <div className="inline-flex flex-wrap rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs">
+                <div
+                    role="tablist"
+                    aria-label="Mode tampilan rekap nilai"
+                    className="inline-flex flex-wrap rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs"
+                >
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected={viewMode === "summary"}
                         onClick={() => {
                             setViewMode("summary")
                             setSelectedMapel("")
@@ -549,6 +560,8 @@ export default function RekapNilaiPage() {
                     </button>
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected={viewMode === "detail"}
                         onClick={() => setViewMode("detail")}
                         className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
                             viewMode === "detail"
@@ -560,6 +573,8 @@ export default function RekapNilaiPage() {
                     </button>
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected={viewMode === "deskripsi"}
                         onClick={() => {
                             setViewMode("deskripsi")
                             if (!selectedMapel && meta?.mapelList && meta.mapelList.length > 0) {
@@ -712,14 +727,14 @@ export default function RekapNilaiPage() {
                                     {recap.map((s, i) => {
                                         const hasGrades = Object.keys(s.mapelAverages).length > 0
                                         return (
-                                            <tr key={s.id}>
+                                            <tr key={s.id} className="group">
                                                 <td className="text-center font-mono tabular-nums text-[var(--ink-muted)]">
                                                     {i + 1}
                                                 </td>
                                                 <td className="font-mono tabular-nums text-xs text-[var(--ink-secondary)]">
                                                     {s.nis}
                                                 </td>
-                                                <td className="sticky left-0 z-[5] bg-white font-semibold text-[var(--ink-primary)] whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)] print:static print:shadow-none">
+                                                <td className="sticky left-0 z-[5] bg-white group-hover:bg-[#f8fafc] transition-colors font-semibold text-[var(--ink-primary)] whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)] print:static print:shadow-none">
                                                     {s.nama}
                                                 </td>
                                                 {meta?.mapelList.map((m) => {
@@ -832,14 +847,14 @@ export default function RekapNilaiPage() {
                                         const mapelNilai = s.nilaiByMapel[selectedMapel] || {}
                                         const avg = s.mapelAverages[selectedMapel]
                                         return (
-                                            <tr key={s.id}>
+                                            <tr key={s.id} className="group">
                                                 <td className="text-center font-mono tabular-nums text-[var(--ink-muted)]">
                                                     {i + 1}
                                                 </td>
                                                 <td className="font-mono tabular-nums text-xs text-[var(--ink-secondary)]">
                                                     {s.nis}
                                                 </td>
-                                                <td className="sticky left-0 z-[5] bg-white font-semibold text-[var(--ink-primary)] whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)] print:static print:shadow-none">
+                                                <td className="sticky left-0 z-[5] bg-white group-hover:bg-[#f8fafc] transition-colors font-semibold text-[var(--ink-primary)] whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)] print:static print:shadow-none">
                                                     {s.nama}
                                                 </td>
                                                 {meta?.jenisNilaiList.map((j) => {

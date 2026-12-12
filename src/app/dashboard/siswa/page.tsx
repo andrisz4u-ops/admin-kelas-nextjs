@@ -1,9 +1,10 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useSession } from "next-auth/react"
 import toast from "react-hot-toast"
 import { exportJsonToExcel, readExcelRowsFromBuffer } from "@/lib/browserExcel"
+import { getAcademicYearOptions, getDefaultAcademicYear } from "@/lib/academicYear"
 import { useSchoolSettings } from "@/components/SchoolSettingsProvider"
 import { buildParentWaUrl } from "@/lib/whatsapp"
 import {
@@ -50,6 +51,7 @@ export default function SiswaPage() {
     const [loading, setLoading] = useState(true)
     const [kelas, setKelas] = useState(userKelas || 1)
     const [activeTab, setActiveTab] = useState<SiswaTab>("aktif")
+    const [selectedTahunAjaran, setSelectedTahunAjaran] = useState<string>("")
     const [alumniTahunFilter, setAlumniTahunFilter] = useState("all")
     const [searchQuery, setSearchQuery] = useState("")
     const [availableTahunLulus, setAvailableTahunLulus] = useState<string[]>([])
@@ -66,10 +68,19 @@ export default function SiswaPage() {
     const [deleting, setDeleting] = useState(false)
 
     const fetchSeqRef = useRef(0)
+    const importFileInputRef = useRef<HTMLInputElement>(null)
+
+    const activeTahunAjaran = schoolSettings.tahunAjaran || getDefaultAcademicYear()
+    const effectiveTahunAjaran = selectedTahunAjaran || activeTahunAjaran
+    const tahunAjaranOptions = useMemo(
+        () => getAcademicYearOptions(activeTahunAjaran),
+        [activeTahunAjaran]
+    )
 
     const showAlumni = activeTab === "alumni"
     const showNonaktif = activeTab === "nonaktif"
-    const canEditSiswa = isAdmin || (isGuru && activeTab === "aktif" && kelas === userKelas)
+    const isHistoricalYear = activeTab === "aktif" && effectiveTahunAjaran !== activeTahunAjaran
+    const canEditSiswa = !isHistoricalYear && (isAdmin || (isGuru && activeTab === "aktif" && kelas === userKelas))
 
     useEffect(() => {
         if (!canSelectKelas && userKelas) {
@@ -85,20 +96,22 @@ export default function SiswaPage() {
         }
     }, [canSelectKelas, userKelas])
 
-    const fetchSiswa = useCallback(async () => {
+    const fetchSiswa = useCallback(async (signal?: AbortSignal) => {
         const seq = ++fetchSeqRef.current
-        const controller = new AbortController()
         try {
             setLoading(true)
             const url = showAlumni
                 ? `/api/siswa?status=alumni${alumniTahunFilter !== "all" ? `&tahunLulus=${encodeURIComponent(alumniTahunFilter)}` : ""}`
                 : showNonaktif
                     ? `/api/siswa?status=nonaktif`
-                    : `/api/siswa?kelas=${kelas}&status=aktif`
-            const res = await fetch(url, { cache: "no-store", signal: controller.signal })
+                    : isHistoricalYear
+                        ? `/api/siswa?kelas=${kelas}&status=aktif&tahunAjaran=${encodeURIComponent(effectiveTahunAjaran)}`
+                        : `/api/siswa?kelas=${kelas}&status=aktif`
+            const res = await fetch(url, { cache: "no-store", signal })
+            if (signal?.aborted) return
             if (!res.ok) throw new Error("Gagal memuat data siswa")
             const data = await res.json()
-            if (seq !== fetchSeqRef.current) return
+            if (signal?.aborted || seq !== fetchSeqRef.current) return
 
             const studentList: Siswa[] = Array.isArray(data) ? data : []
             setSiswa(studentList)
@@ -113,15 +126,16 @@ export default function SiswaPage() {
                 toast.error("Gagal memuat data siswa")
             }
         } finally {
-            if (seq === fetchSeqRef.current) {
+            if (!signal?.aborted && seq === fetchSeqRef.current) {
                 setLoading(false)
             }
         }
-        return () => controller.abort()
-    }, [kelas, showAlumni, showNonaktif, alumniTahunFilter])
+    }, [kelas, showAlumni, showNonaktif, alumniTahunFilter, isHistoricalYear, effectiveTahunAjaran])
 
     useEffect(() => {
-        fetchSiswa()
+        const controller = new AbortController()
+        fetchSiswa(controller.signal)
+        return () => controller.abort()
     }, [fetchSiswa])
 
     const handleTabChange = (nextTab: SiswaTab) => {
@@ -401,7 +415,11 @@ export default function SiswaPage() {
                                 : `Kelola data peserta didik aktif Kelas ${kelas} (${displayedSiswa.length} siswa)`
                 }
                 badge={
-                    isSupervisor && activeTab === "aktif" ? (
+                    isHistoricalYear ? (
+                        <StatusBadge tone="info" dot>
+                            Arsip TA {effectiveTahunAjaran} (Baca Saja)
+                        </StatusBadge>
+                    ) : isSupervisor && activeTab === "aktif" ? (
                         <StatusBadge tone="purple" dot>
                             Mode Supervisi
                         </StatusBadge>
@@ -422,6 +440,8 @@ export default function SiswaPage() {
                                 <Button
                                     variant="primary"
                                     size="sm"
+                                    disabled={isHistoricalYear}
+                                    title={isHistoricalYear ? "Kembali ke Tahun Ajaran aktif untuk menambah siswa" : undefined}
                                     onClick={() => {
                                         setEditingSiswa(null)
                                         setShowModal(true)
@@ -446,13 +466,31 @@ export default function SiswaPage() {
                                 >
                                     Template
                                 </Button>
-                                <label className="inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--ink-secondary)] hover:bg-slate-50 hover:text-[var(--ink-primary)] hover:border-slate-400 shadow-2xs text-xs px-3 py-1.5 gap-1.5 min-h-[32px] cursor-pointer">
-                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                                    </svg>
-                                    <span>Import Excel</span>
-                                    <input type="file" accept=".xlsx,.xls" onChange={handleFileUpload} className="hidden" />
-                                </label>
+                                <input
+                                    ref={importFileInputRef}
+                                    type="file"
+                                    accept=".xlsx,.xls"
+                                    disabled={isHistoricalYear}
+                                    onChange={handleFileUpload}
+                                    className="sr-only"
+                                    tabIndex={-1}
+                                    aria-hidden="true"
+                                />
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={isHistoricalYear}
+                                    title={isHistoricalYear ? "Kembali ke Tahun Ajaran aktif untuk mengimpor siswa" : undefined}
+                                    onClick={() => importFileInputRef.current?.click()}
+                                    icon={
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                                        </svg>
+                                    }
+                                >
+                                    Import Excel
+                                </Button>
                             </>
                         )}
                         <Button
@@ -472,9 +510,15 @@ export default function SiswaPage() {
             />
 
             {/* Segmented Mode Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100/90 border border-[var(--border-subtle)] rounded-xl w-fit">
+            <div
+                role="tablist"
+                aria-label="Kategori data siswa"
+                className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100/90 border border-[var(--border-subtle)] rounded-xl w-fit"
+            >
                 <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeTab === "aktif"}
                     onClick={() => handleTabChange("aktif")}
                     className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] text-sm font-semibold transition-all cursor-pointer ${
                         activeTab === "aktif"
@@ -490,6 +534,8 @@ export default function SiswaPage() {
                 </button>
                 <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeTab === "alumni"}
                     onClick={() => handleTabChange("alumni")}
                     className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] text-sm font-semibold transition-all cursor-pointer ${
                         activeTab === "alumni"
@@ -506,6 +552,8 @@ export default function SiswaPage() {
                 {isAdmin && (
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected={activeTab === "nonaktif"}
                         onClick={() => handleTabChange("nonaktif")}
                         className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] text-sm font-semibold transition-all cursor-pointer ${
                             activeTab === "nonaktif"
@@ -638,13 +686,36 @@ export default function SiswaPage() {
                                 </select>
                             </div>
                         ) : activeTab === "aktif" ? (
-                            canSelectKelas ? (
-                                <SelectKelas value={kelas} onChange={setKelas} />
-                            ) : (
-                                <StatusBadge tone="brand" size="md">
-                                    Wali Kelas {kelas}
-                                </StatusBadge>
-                            )
+                            <>
+                                <div className="inline-flex items-center gap-2">
+                                    <label
+                                        htmlFor="siswa-ta-filter"
+                                        className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider shrink-0"
+                                    >
+                                        TA
+                                    </label>
+                                    <select
+                                        id="siswa-ta-filter"
+                                        aria-label="Filter tahun ajaran siswa"
+                                        value={effectiveTahunAjaran}
+                                        onChange={(e) => setSelectedTahunAjaran(e.target.value)}
+                                        className="input-field !w-auto min-w-[140px] font-mono tabular-nums font-semibold cursor-pointer"
+                                    >
+                                        {tahunAjaranOptions.map((ta) => (
+                                            <option key={ta} value={ta}>
+                                                {ta === activeTahunAjaran ? `${ta} (Aktif)` : ta}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                {canSelectKelas ? (
+                                    <SelectKelas value={kelas} onChange={setKelas} />
+                                ) : (
+                                    <StatusBadge tone="brand" size="md">
+                                        Wali Kelas {kelas}
+                                    </StatusBadge>
+                                )}
+                            </>
                         ) : null}
                     </div>
                 </div>
@@ -681,7 +752,7 @@ export default function SiswaPage() {
                                 <Button variant="outline" size="sm" onClick={() => setSearchQuery("")}>
                                     Reset Pencarian
                                 </Button>
-                            ) : isAdmin && activeTab === "aktif" ? (
+                            ) : isAdmin && activeTab === "aktif" && !isHistoricalYear ? (
                                 <Button
                                     variant="primary"
                                     size="sm"
@@ -832,7 +903,7 @@ export default function SiswaPage() {
 
             {/* Add/Edit Modal */}
             <SiswaModal
-                isOpen={showModal && (isAdmin || (isGuru && kelas === userKelas))}
+                isOpen={showModal && !isHistoricalYear && (isAdmin || (isGuru && kelas === userKelas))}
                 siswa={editingSiswa}
                 kelas={kelas}
                 isAdmin={isAdmin}

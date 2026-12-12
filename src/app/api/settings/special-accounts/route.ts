@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
+import crypto from "crypto"
 import { validateProfilePhotoUrl, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
@@ -86,6 +87,30 @@ export async function POST(request: NextRequest) {
               }
         > = []
 
+        // Batch-fetch all referenced existing users in a single query (eliminates N+1)
+        const targetIds = Array.from(
+            new Set(
+                accounts
+                    .filter(
+                        (a: Record<string, unknown>) =>
+                            a &&
+                            typeof a.id === "string" &&
+                            a.id.trim() !== "" &&
+                            typeof a.role === "string" &&
+                            ["kepsek", "pengawas", "guru_mapel", "guru"].includes(a.role)
+                    )
+                    .map((a: Record<string, unknown>) => String(a.id))
+            )
+        )
+        const existingTargets =
+            targetIds.length > 0
+                ? await prisma.user.findMany({
+                      where: { id: { in: targetIds } },
+                      select: { id: true, role: true, username: true },
+                  })
+                : []
+        const existingById = new Map(existingTargets.map((u) => [u.id, u]))
+
         for (const account of accounts) {
             const { id, name, username, password, role, mapelDiampu, nip, fotoProfilUrl, isActive } = account
 
@@ -114,10 +139,7 @@ export async function POST(request: NextRequest) {
             }
 
             if (id) {
-                const existingTarget = await prisma.user.findUnique({
-                    where: { id },
-                    select: { id: true, role: true, username: true }
-                })
+                const existingTarget = existingById.get(id)
                 if (!existingTarget) {
                     return NextResponse.json({ error: "Akun tidak ditemukan" }, { status: 404 })
                 }
@@ -148,7 +170,11 @@ export async function POST(request: NextRequest) {
                 }
                 preparedOps.push({ type: "update", id, data: updateData })
             } else if (username && name) {
-                const hashedPassword = await bcrypt.hash((password && password.trim()) || "password123", 10)
+                const rawPassword =
+                    typeof password === "string" && password.trim() !== ""
+                        ? password.trim()
+                        : crypto.randomBytes(12).toString("base64url")
+                const hashedPassword = await bcrypt.hash(rawPassword, 10)
                 preparedOps.push({
                     type: "create",
                     data: {

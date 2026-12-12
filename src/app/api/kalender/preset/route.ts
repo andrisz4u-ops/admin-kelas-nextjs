@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { Prisma } from "@prisma/client"
 import { hasActiveSession } from "@/lib/security"
 import { getPresetHolidaysForYear } from "@/lib/holidayPresets"
 import { formatUTCDateString, parseToUTCMidnight } from "@/lib/dateUtils"
@@ -46,55 +47,72 @@ export async function POST(request: NextRequest) {
             )
         }
 
-        const existingEvents = await prisma.kalenderEvent.findMany({
-            where: { tahunAjaran: rawTahunAjaran },
-            select: { judul: true, tanggalMulai: true },
-        })
-
-        const existingKeys = new Set<string>(
-            existingEvents.map((ev) =>
-                makeEventKey(ev.judul, formatUTCDateString(parseToUTCMidnight(ev.tanggalMulai)))
-            )
-        )
-
-        const toInsert: Array<{
-            tahunAjaran: string
-            semester: number
-            tanggalMulai: Date
-            tanggalSelesai: Date | null
-            judul: string
-            deskripsi: string | null
-            tipe: string
-            isLibur: boolean
-        }> = []
-
-        let skipped = 0
-        for (const item of presets) {
-            const key = makeEventKey(item.judul, item.tanggalMulai)
-            if (existingKeys.has(key)) {
-                skipped++
-                continue
+        const runPresetImport = async (db: typeof prisma | Prisma.TransactionClient) => {
+            if (typeof (db as { $executeRaw?: unknown }).$executeRaw === "function") {
+                await (db as Prisma.TransactionClient).$executeRaw`SELECT pg_advisory_xact_lock(74202602)`
             }
-            existingKeys.add(key)
-            toInsert.push({
-                tahunAjaran: rawTahunAjaran,
-                semester: item.semester,
-                tanggalMulai: parseToUTCMidnight(item.tanggalMulai),
-                tanggalSelesai: item.tanggalSelesai ? parseToUTCMidnight(item.tanggalSelesai) : null,
-                judul: item.judul.trim(),
-                deskripsi: item.deskripsi || null,
-                tipe: item.tipe,
-                isLibur: item.isLibur,
+
+            const existingEvents = await db.kalenderEvent.findMany({
+                where: { tahunAjaran: rawTahunAjaran },
+                select: { judul: true, tanggalMulai: true },
             })
+
+            const existingKeys = new Set<string>(
+                existingEvents.map((ev) =>
+                    makeEventKey(ev.judul, formatUTCDateString(parseToUTCMidnight(ev.tanggalMulai)))
+                )
+            )
+
+            const toInsert: Array<{
+                tahunAjaran: string
+                semester: number
+                tanggalMulai: Date
+                tanggalSelesai: Date | null
+                judul: string
+                deskripsi: string | null
+                tipe: string
+                isLibur: boolean
+            }> = []
+
+            let skippedCount = 0
+            for (const item of presets) {
+                const key = makeEventKey(item.judul, item.tanggalMulai)
+                if (existingKeys.has(key)) {
+                    skippedCount++
+                    continue
+                }
+                existingKeys.add(key)
+                toInsert.push({
+                    tahunAjaran: rawTahunAjaran,
+                    semester: item.semester,
+                    tanggalMulai: parseToUTCMidnight(item.tanggalMulai),
+                    tanggalSelesai: item.tanggalSelesai ? parseToUTCMidnight(item.tanggalSelesai) : null,
+                    judul: item.judul.trim(),
+                    deskripsi: item.deskripsi || null,
+                    tipe: item.tipe,
+                    isLibur: item.isLibur,
+                })
+            }
+
+            let createdCount = 0
+            if (toInsert.length > 0) {
+                const res = await db.kalenderEvent.createMany({
+                    data: toInsert,
+                })
+                createdCount = res?.count ?? toInsert.length
+            }
+
+            return { created: createdCount, skipped: skippedCount }
         }
 
-        let created = 0
-        if (toInsert.length > 0) {
-            const res = await prisma.kalenderEvent.createMany({
-                data: toInsert,
-            })
-            created = res?.count ?? toInsert.length
+        let importResult: { created: number; skipped: number } | undefined
+        if (typeof prisma.$transaction === "function") {
+            importResult = await prisma.$transaction((tx) => runPresetImport(tx))
         }
+        if (!importResult) {
+            importResult = await runPresetImport(prisma)
+        }
+        const { created, skipped } = importResult
 
         await logActivity({
             userId: session.user.id,

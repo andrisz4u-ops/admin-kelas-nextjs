@@ -45,18 +45,82 @@ async function resolveTahunAjaran(
     return { ok: true, value: DEFAULT_TAHUN_AJARAN }
 }
 
+const PAI_REGEX = /\bpai\b|pendidikan agama islam/i
+const AKPK_REGEX = /\bakpk\b/i
+
+interface ScheduleConflictPayload {
+    type: "guru" | "mapel"
+    kelas: number
+    hari: string
+    jamKe: number
+    mapel: string
+    guru: string | null
+}
+
+class ScheduleConflictError extends Error {
+    conflict: ScheduleConflictPayload
+    constructor(message: string, conflict: ScheduleConflictPayload) {
+        super(message)
+        this.conflict = conflict
+    }
+}
+
 function getExclusiveGroup(mapel: string): string | null {
     const trimmed = mapel.trim()
     if (!trimmed) return null
-    const lower = trimmed.toLowerCase()
-    if (lower === "pai" || lower.includes("pai") || lower.includes("agama islam")) {
+    if (PAI_REGEX.test(trimmed)) {
         return "PAI"
     }
-    if (lower === "akpk" || lower.includes("akpk")) {
+    if (AKPK_REGEX.test(trimmed)) {
         return "AKPK"
     }
     if (isExclusiveMapel(trimmed) || isExclusiveSubjectName(trimmed)) {
-        return lower.toUpperCase()
+        return trimmed.toLowerCase().toUpperCase()
+    }
+    return null
+}
+
+function findSlotConflict(
+    candidate: { hari: string; jamKe: number; mapel: string; guru: string | null },
+    otherClassSlots: Array<{ kelas: number; mapel: string; guru: string | null }>
+): { message: string; conflict: ScheduleConflictPayload } | null {
+    const targetGuru = candidate.guru?.trim() || null
+    const targetGuruLower = targetGuru?.toLowerCase() ?? null
+    const exclusiveGroup = getExclusiveGroup(candidate.mapel)
+
+    if (!targetGuruLower && !exclusiveGroup) return null
+
+    for (const other of otherClassSlots) {
+        const otherGuruLower = other.guru?.trim().toLowerCase() || null
+        if (targetGuruLower && otherGuruLower && targetGuruLower === otherGuruLower) {
+            return {
+                message: `Bentrok jadwal! Guru ${targetGuru} sudah terjadwal di Kelas ${other.kelas} pada ${candidate.hari} Jam ke-${candidate.jamKe} (${other.mapel}).`,
+                conflict: {
+                    type: "guru",
+                    kelas: other.kelas,
+                    hari: candidate.hari,
+                    jamKe: candidate.jamKe,
+                    mapel: other.mapel,
+                    guru: other.guru,
+                },
+            }
+        }
+        if (exclusiveGroup) {
+            const otherExclusiveGroup = getExclusiveGroup(other.mapel)
+            if (otherExclusiveGroup && otherExclusiveGroup === exclusiveGroup) {
+                return {
+                    message: `Bentrok jadwal! Guru/Mapel ${candidate.mapel} sudah terjadwal di Kelas ${other.kelas} pada ${candidate.hari} Jam ke-${candidate.jamKe}.`,
+                    conflict: {
+                        type: "mapel",
+                        kelas: other.kelas,
+                        hari: candidate.hari,
+                        jamKe: candidate.jamKe,
+                        mapel: other.mapel,
+                        guru: other.guru,
+                    },
+                }
+            }
+        }
     }
     return null
 }
@@ -91,7 +155,8 @@ export async function GET(request: NextRequest) {
         parsedSemester = num
     }
 
-    const isCrossClassMode = scope === "all" || mode === "my-schedule"
+    const isAllKelasRequest = kelas !== null && kelas.trim().toUpperCase() === "ALL"
+    const isCrossClassMode = scope === "all" || mode === "my-schedule" || isAllKelasRequest
 
     if (!isCrossClassMode && !kelas && !mapel && !guru) {
         return NextResponse.json({ error: "Kelas or mapel is required" }, { status: 400 })
@@ -113,13 +178,18 @@ export async function GET(request: NextRequest) {
                     orderBy: [{ hari: "asc" }, { jamKe: "asc" }, { kelas: "asc" }],
                 })
                 const userNameLower = (session.user.name || "").trim().toLowerCase()
+                const mapelFilterLower = mapel?.trim().toLowerCase() || ""
+                const guruFilterLower = guru?.trim().toLowerCase() || ""
                 const filtered = allSlots.filter((slot) => {
                     const matchesMapel = canTeachMapel(session.user.mapelDiampu, slot.mapel)
                     const matchesGuru =
                         Boolean(userNameLower) &&
                         Boolean(slot.guru) &&
                         slot.guru!.trim().toLowerCase() === userNameLower
-                    return matchesMapel || matchesGuru
+                    if (!matchesMapel && !matchesGuru) return false
+                    if (mapelFilterLower && !slot.mapel.toLowerCase().includes(mapelFilterLower)) return false
+                    if (guruFilterLower && !(slot.guru || "").toLowerCase().includes(guruFilterLower)) return false
+                    return true
                 })
                 return NextResponse.json(filtered)
             }
@@ -138,11 +208,17 @@ export async function GET(request: NextRequest) {
                 return NextResponse.json(allSlots)
             }
 
-            // Homeroom guru requesting my-schedule/all: scope to assigned class or teacher name
+            // Homeroom guru requesting my-schedule/all/kelas=ALL: scope to assigned class or teacher name
             if (session.user.kelas) {
                 whereClause.kelas = session.user.kelas
             } else if (session.user.name) {
                 whereClause.guru = { equals: session.user.name.trim(), mode: "insensitive" }
+            }
+            if (mapel && mapel.trim()) {
+                whereClause.mapel = { contains: mapel.trim(), mode: "insensitive" }
+            }
+            if (guru && guru.trim() && !whereClause.guru) {
+                whereClause.guru = { contains: guru.trim(), mode: "insensitive" }
             }
             const ownSlots = await prisma.jadwalPelajaran.findMany({
                 where: whereClause,
@@ -204,6 +280,7 @@ export async function POST(request: NextRequest) {
                 fromTahunAjaran,
                 toTahunAjaran,
                 tahunAjaran: copyTahunAjaran,
+                force: copyForce,
             } = body
             const fromSemNum = parseInt(String(fromSemester), 10)
             const toSemNum = parseInt(String(toSemester), 10)
@@ -252,6 +329,54 @@ export async function POST(request: NextRequest) {
                     },
                     { status: 400 }
                 )
+            }
+
+            // Cross-class conflict check against destination slots unless admin explicitly passes force: true
+            const allowCopyForce = userRole === "admin" && copyForce === true
+            if (!allowCopyForce && typeof prisma.jadwalPelajaran?.findMany === "function") {
+                const destOtherSlots = await prisma.jadwalPelajaran.findMany({
+                    where: {
+                        kelas: { not: copyKelasNum },
+                        tahunAjaran: dstTA,
+                        semester: toSemNum,
+                    },
+                })
+                if (Array.isArray(destOtherSlots) && destOtherSlots.length > 0) {
+                    const otherBySlot = new Map<string, Array<{ kelas: number; mapel: string; guru: string | null }>>()
+                    for (const other of destOtherSlots) {
+                        const key = `${other.hari}|${other.jamKe}`
+                        const arr = otherBySlot.get(key)
+                        if (arr) arr.push(other)
+                        else otherBySlot.set(key, [other])
+                    }
+
+                    const foundConflicts: Array<{ message: string; conflict: ScheduleConflictPayload }> = []
+                    for (const item of sourceSchedules) {
+                        const candidates = otherBySlot.get(`${item.hari}|${item.jamKe}`)
+                        if (!candidates) continue
+                        const hit = findSlotConflict(
+                            {
+                                hari: item.hari,
+                                jamKe: item.jamKe,
+                                mapel: item.mapel,
+                                guru: item.guru ?? null,
+                            },
+                            candidates
+                        )
+                        if (hit) foundConflicts.push(hit)
+                    }
+
+                    if (foundConflicts.length > 0) {
+                        return NextResponse.json(
+                            {
+                                error: foundConflicts[0].message,
+                                conflict: foundConflicts[0].conflict,
+                                conflicts: foundConflicts.map((c) => c.conflict),
+                            },
+                            { status: 409 }
+                        )
+                    }
+                }
             }
 
             await prisma.$transaction(
@@ -398,103 +523,64 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Cross-Class Teacher & Exclusive Subject Conflict Detection
+        // Atomic Cross-Class Conflict Detection + Update/Upsert inside $transaction (with mock fallback)
         const exclusiveGroup = getExclusiveGroup(trimmedMapel)
         const allowAdminForce = userRole === "admin" && force === true
-        if (
-            !allowAdminForce &&
-            (normalizedGuru !== null || exclusiveGroup !== null) &&
-            typeof prisma.jadwalPelajaran?.findMany === "function"
-        ) {
-            const otherClassSlots = await prisma.jadwalPelajaran.findMany({
-                where: {
-                    kelas: { not: targetKelas },
-                    hari: String(hari),
-                    jamKe: targetJamKe,
-                    tahunAjaran: effectiveTahunAjaran,
-                    semester: targetSemester,
-                },
-            })
 
-            if (Array.isArray(otherClassSlots)) {
-                const targetGuruLower = normalizedGuru?.toLowerCase() ?? null
-                for (const other of otherClassSlots) {
-                    const otherGuruLower = other.guru?.trim().toLowerCase() || null
-                    if (targetGuruLower && otherGuruLower && targetGuruLower === otherGuruLower) {
-                        return NextResponse.json(
-                            {
-                                error: `Bentrok jadwal! Guru ${normalizedGuru} sudah terjadwal di Kelas ${other.kelas} pada ${hari} Jam ke-${targetJamKe} (${other.mapel}).`,
-                                conflict: {
-                                    type: "guru",
-                                    kelas: other.kelas,
-                                    hari: String(hari),
-                                    jamKe: targetJamKe,
-                                    mapel: other.mapel,
-                                    guru: other.guru,
-                                },
-                            },
-                            { status: 409 }
-                        )
-                    }
-                    if (exclusiveGroup) {
-                        const otherExclusiveGroup = getExclusiveGroup(other.mapel)
-                        if (otherExclusiveGroup && otherExclusiveGroup === exclusiveGroup) {
-                            return NextResponse.json(
-                                {
-                                    error: `Bentrok jadwal! Guru/Mapel ${trimmedMapel} sudah terjadwal di Kelas ${other.kelas} pada ${hari} Jam ke-${targetJamKe}.`,
-                                    conflict: {
-                                        type: "mapel",
-                                        kelas: other.kelas,
-                                        hari: String(hari),
-                                        jamKe: targetJamKe,
-                                        mapel: other.mapel,
-                                        guru: other.guru,
-                                    },
-                                },
-                                { status: 409 }
-                            )
-                        }
+        const runSingleSlotSave = async (db: typeof prisma | Prisma.TransactionClient) => {
+            if (typeof (db as { $executeRaw?: unknown }).$executeRaw === "function") {
+                await (db as Prisma.TransactionClient).$executeRaw`SELECT pg_advisory_xact_lock(74202603)`
+            }
+
+            if (
+                !allowAdminForce &&
+                (normalizedGuru !== null || exclusiveGroup !== null) &&
+                typeof db.jadwalPelajaran?.findMany === "function"
+            ) {
+                const otherClassSlots = await db.jadwalPelajaran.findMany({
+                    where: {
+                        kelas: { not: targetKelas },
+                        hari: String(hari),
+                        jamKe: targetJamKe,
+                        tahunAjaran: effectiveTahunAjaran,
+                        semester: targetSemester,
+                    },
+                })
+
+                if (Array.isArray(otherClassSlots)) {
+                    const hit = findSlotConflict(
+                        {
+                            hari: String(hari),
+                            jamKe: targetJamKe,
+                            mapel: trimmedMapel,
+                            guru: normalizedGuru,
+                        },
+                        otherClassSlots
+                    )
+                    if (hit) {
+                        throw new ScheduleConflictError(hit.message, hit.conflict)
                     }
                 }
             }
-        }
 
-        if (id) {
-            const updated = await prisma.jadwalPelajaran.update({
-                where: { id },
-                data: {
-                    kelas: targetKelas,
-                    hari: String(hari),
-                    jamKe: targetJamKe,
-                    waktu: trimmedWaktu,
-                    mapel: trimmedMapel,
-                    guru: normalizedGuru,
-                    tahunAjaran: effectiveTahunAjaran,
-                    semester: targetSemester,
-                },
-            })
+            if (id) {
+                const record = await db.jadwalPelajaran.update({
+                    where: { id },
+                    data: {
+                        kelas: targetKelas,
+                        hari: String(hari),
+                        jamKe: targetJamKe,
+                        waktu: trimmedWaktu,
+                        mapel: trimmedMapel,
+                        guru: normalizedGuru,
+                        tahunAjaran: effectiveTahunAjaran,
+                        semester: targetSemester,
+                    },
+                })
+                return { record }
+            }
 
-            await logActivity({
-                userId: session.user.id,
-                action: "UPDATE",
-                details: `Ubah jadwal Kelas ${targetKelas} (${effectiveTahunAjaran} Sem ${targetSemester}): ${hari} Jam ke-${targetJamKe} - ${trimmedMapel}`,
-                metadata: {
-                    id: updated?.id ?? id,
-                    kelas: targetKelas,
-                    hari,
-                    jamKe: targetJamKe,
-                    mapel: trimmedMapel,
-                    guru: normalizedGuru,
-                    tahunAjaran: effectiveTahunAjaran,
-                    semester: targetSemester,
-                    forced: allowAdminForce,
-                },
-                ipAddress,
-            })
-
-            return NextResponse.json(updated)
-        } else {
-            const upserted = await prisma.jadwalPelajaran.upsert({
+            const record = await db.jadwalPelajaran.upsert({
                 where: {
                     kelas_hari_jamKe_tahunAjaran_semester: {
                         kelas: targetKelas,
@@ -516,13 +602,25 @@ export async function POST(request: NextRequest) {
                     semester: targetSemester,
                 },
             })
+            return { record }
+        }
 
+        let txResult: { record: Awaited<ReturnType<typeof prisma.jadwalPelajaran.upsert>> } | undefined
+        if (typeof prisma.$transaction === "function") {
+            txResult = await prisma.$transaction((tx) => runSingleSlotSave(tx))
+        }
+        if (!txResult) {
+            txResult = await runSingleSlotSave(prisma)
+        }
+        const savedRecord = txResult.record
+
+        if (id) {
             await logActivity({
                 userId: session.user.id,
-                action: "CREATE",
-                details: `Simpan jadwal Kelas ${targetKelas} (${effectiveTahunAjaran} Sem ${targetSemester}): ${hari} Jam ke-${targetJamKe} - ${trimmedMapel}`,
+                action: "UPDATE",
+                details: `Ubah jadwal Kelas ${targetKelas} (${effectiveTahunAjaran} Sem ${targetSemester}): ${hari} Jam ke-${targetJamKe} - ${trimmedMapel}`,
                 metadata: {
-                    id: upserted?.id ?? null,
+                    id: savedRecord?.id ?? id,
                     kelas: targetKelas,
                     hari,
                     jamKe: targetJamKe,
@@ -535,9 +633,35 @@ export async function POST(request: NextRequest) {
                 ipAddress,
             })
 
-            return NextResponse.json(upserted)
+            return NextResponse.json(savedRecord)
+        } else {
+            await logActivity({
+                userId: session.user.id,
+                action: "CREATE",
+                details: `Simpan jadwal Kelas ${targetKelas} (${effectiveTahunAjaran} Sem ${targetSemester}): ${hari} Jam ke-${targetJamKe} - ${trimmedMapel}`,
+                metadata: {
+                    id: savedRecord?.id ?? null,
+                    kelas: targetKelas,
+                    hari,
+                    jamKe: targetJamKe,
+                    mapel: trimmedMapel,
+                    guru: normalizedGuru,
+                    tahunAjaran: effectiveTahunAjaran,
+                    semester: targetSemester,
+                    forced: allowAdminForce,
+                },
+                ipAddress,
+            })
+
+            return NextResponse.json(savedRecord)
         }
     } catch (error) {
+        if (error instanceof ScheduleConflictError) {
+            return NextResponse.json(
+                { error: error.message, conflict: error.conflict },
+                { status: 409 }
+            )
+        }
         if (isPrismaErrorCode(error, "P2002")) {
             return NextResponse.json(
                 { error: "Slot jadwal pada hari dan jam tersebut sudah terisi." },

@@ -696,7 +696,7 @@ export default function AbsensiPage() {
 
             {/* Sticky Bottom Save Bar */}
             {!isReadOnly && hasUnsavedChanges && (
-                <div className="sticky bottom-4 z-30 rounded-2xl border border-amber-300 bg-white/95 backdrop-blur-md shadow-[var(--shadow-modal)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="sticky bottom-[76px] lg:bottom-4 z-30 rounded-2xl border border-amber-300 bg-white/95 backdrop-blur-md shadow-[var(--shadow-modal)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 text-sm">
                         <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" aria-hidden="true" />
                         <span className="font-semibold text-[var(--ink-primary)]">

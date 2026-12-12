@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
-import { authOptions } from "@/lib/auth"
+import { authOptions, signTokenVersionProof } from "@/lib/auth"
 import bcrypt from "bcryptjs"
 import { validateProfilePhotoUrl, hasActiveSession } from "@/lib/security"
 import { rateLimitDistributed } from "@/lib/rateLimit"
@@ -144,15 +144,27 @@ export async function POST(request: NextRequest) {
             }
         })
 
+        const passwordChanged = Boolean(updateData.password)
+        const versionProof = passwordChanged
+            ? signTokenVersionProof(session.user.id, updatedUser.tokenVersion)
+            : undefined
+
         await logActivity({
             userId: session.user.id,
             action: "UPDATE",
-            details: `Memperbarui profil akun sendiri (${updatedUser.username})${updateData.password ? " termasuk penggantian password" : ""}`,
+            details: `Memperbarui profil akun sendiri (${updatedUser.username})${passwordChanged ? " termasuk penggantian password" : ""}`,
             metadata: { fields: Object.keys(updateData).filter((k) => k !== "password") },
             ipAddress: extractRequestIp(request.headers),
         })
 
-        return NextResponse.json({ success: true, message: "Akun berhasil diperbarui", user: updatedUser })
+        return NextResponse.json({
+            success: true,
+            message: "Akun berhasil diperbarui",
+            user: updatedUser,
+            ...(passwordChanged
+                ? { tokenVersion: updatedUser.tokenVersion, versionProof }
+                : {}),
+        })
     } catch (error) {
         console.error("Error updating my account:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })

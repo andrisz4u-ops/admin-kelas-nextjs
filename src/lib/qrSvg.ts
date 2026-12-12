@@ -65,13 +65,26 @@ function encodeUtf8(str: string): Uint8Array {
     return new TextEncoder().encode(str)
 }
 
+function truncateUtf8Bytes(bytes: Uint8Array, maxBytes: number): Uint8Array {
+    if (bytes.length <= maxBytes) return bytes
+    if (maxBytes <= 0) return new Uint8Array(0)
+    let end = maxBytes
+    // If byte at `end` is a UTF-8 continuation byte (10xxxxxx), drop the incomplete character
+    if ((bytes[end] & 0xc0) === 0x80) {
+        while (end > 0 && (bytes[end - 1] & 0xc0) === 0x80) {
+            end--
+        }
+        if (end > 0) {
+            end--
+        }
+    }
+    return bytes.slice(0, end)
+}
+
 function buildCodewords(bytes: Uint8Array): { spec: (typeof VERSION_SPECS)[number]; codewords: Uint8Array } {
     // Max payload capacity in Byte Mode ECC-L (minus 2 bytes mode+len overhead)
-    let payload = bytes
     const maxDataBytes = VERSION_SPECS[VERSION_SPECS.length - 1].data - 2
-    if (payload.length > maxDataBytes) {
-        payload = payload.slice(0, maxDataBytes)
-    }
+    const payload = truncateUtf8Bytes(bytes, maxDataBytes)
 
     const spec =
         VERSION_SPECS.find((s) => payload.length + 2 <= s.data) ||
@@ -199,45 +212,167 @@ function writeFormatInfo(modules: number[][], isFunc: boolean[][], maskPattern: 
     }
 }
 
+function maskCondition(mask: number, r: number, c: number): boolean {
+    switch (mask) {
+        case 0:
+            return (r + c) % 2 === 0
+        case 1:
+            return r % 2 === 0
+        case 2:
+            return c % 3 === 0
+        case 3:
+            return (r + c) % 3 === 0
+        case 4:
+            return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0
+        case 5:
+            return ((r * c) % 2) + ((r * c) % 3) === 0
+        case 6:
+            return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0
+        case 7:
+            return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0
+        default:
+            return false
+    }
+}
+
+function computePenalty(grid: number[][]): number {
+    const size = grid.length
+    let penalty = 0
+
+    // Rule 1: Adjacent modules in row/column in same color (run >= 5 -> 3 + (run - 5))
+    for (let r = 0; r < size; r++) {
+        let runColor = grid[r][0]
+        let runLen = 1
+        for (let c = 1; c < size; c++) {
+            if (grid[r][c] === runColor) {
+                runLen++
+            } else {
+                if (runLen >= 5) penalty += 3 + (runLen - 5)
+                runColor = grid[r][c]
+                runLen = 1
+            }
+        }
+        if (runLen >= 5) penalty += 3 + (runLen - 5)
+    }
+    for (let c = 0; c < size; c++) {
+        let runColor = grid[0][c]
+        let runLen = 1
+        for (let r = 1; r < size; r++) {
+            if (grid[r][c] === runColor) {
+                runLen++
+            } else {
+                if (runLen >= 5) penalty += 3 + (runLen - 5)
+                runColor = grid[r][c]
+                runLen = 1
+            }
+        }
+        if (runLen >= 5) penalty += 3 + (runLen - 5)
+    }
+
+    // Rule 2: 2x2 blocks of modules in same color (+3 each)
+    for (let r = 0; r < size - 1; r++) {
+        for (let c = 0; c < size - 1; c++) {
+            const v = grid[r][c]
+            if (v === grid[r][c + 1] && v === grid[r + 1][c] && v === grid[r + 1][c + 1]) {
+                penalty += 3
+            }
+        }
+    }
+
+    // Rule 3: 1:1:3:1:1 finder-like pattern with 4 light modules on either side (+40 each)
+    const isPatternA = (line: number[], i: number) =>
+        line[i] === 1 &&
+        line[i + 1] === 0 &&
+        line[i + 2] === 1 &&
+        line[i + 3] === 1 &&
+        line[i + 4] === 1 &&
+        line[i + 5] === 0 &&
+        line[i + 6] === 1 &&
+        line[i + 7] === 0 &&
+        line[i + 8] === 0 &&
+        line[i + 9] === 0 &&
+        line[i + 10] === 0
+    const isPatternB = (line: number[], i: number) =>
+        line[i] === 0 &&
+        line[i + 1] === 0 &&
+        line[i + 2] === 0 &&
+        line[i + 3] === 0 &&
+        line[i + 4] === 1 &&
+        line[i + 5] === 0 &&
+        line[i + 6] === 1 &&
+        line[i + 7] === 1 &&
+        line[i + 8] === 1 &&
+        line[i + 9] === 0 &&
+        line[i + 10] === 1
+
+    for (let r = 0; r < size; r++) {
+        const row = grid[r]
+        for (let c = 0; c <= size - 11; c++) {
+            if (isPatternA(row, c) || isPatternB(row, c)) penalty += 40
+        }
+    }
+    const colBuf = new Array<number>(size)
+    for (let c = 0; c < size; c++) {
+        for (let r = 0; r < size; r++) colBuf[r] = grid[r][c]
+        for (let r = 0; r <= size - 11; r++) {
+            if (isPatternA(colBuf, r) || isPatternB(colBuf, r)) penalty += 40
+        }
+    }
+
+    // Rule 4: Proportion of dark modules
+    let darkCount = 0
+    for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+            if (grid[r][c] === 1) darkCount++
+        }
+    }
+    const totalModules = size * size
+    const darkPercent = (darkCount * 100) / totalModules
+    const k = Math.floor(Math.abs(darkPercent - 50) / 5)
+    penalty += k * 10
+
+    return penalty
+}
+
 export function generateQrMatrix(text: string): number[][] {
     const bytes = encodeUtf8(text || "ADMKELAS")
     const { spec, codewords } = buildCodewords(bytes)
     const size = spec.size
-    const modules: number[][] = Array.from({ length: size }, () => Array(size).fill(0))
+    const baseModules: number[][] = Array.from({ length: size }, () => Array(size).fill(0))
     const isFunc: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false))
 
     // Finder patterns
-    drawFinder(modules, isFunc, 0, 0)
-    drawFinder(modules, isFunc, 0, size - 7)
-    drawFinder(modules, isFunc, size - 7, 0)
+    drawFinder(baseModules, isFunc, 0, 0)
+    drawFinder(baseModules, isFunc, 0, size - 7)
+    drawFinder(baseModules, isFunc, size - 7, 0)
 
     // Timing patterns
     for (let i = 8; i < size - 8; i++) {
         const dark = i % 2 === 0 ? 1 : 0
-        modules[6][i] = dark; isFunc[6][i] = true
-        modules[i][6] = dark; isFunc[i][6] = true
+        baseModules[6][i] = dark; isFunc[6][i] = true
+        baseModules[i][6] = dark; isFunc[i][6] = true
     }
 
     // Alignment patterns
     for (const r of spec.align) {
         for (const c of spec.align) {
-            if (!isFunc[r][c]) drawAlignment(modules, isFunc, r, c)
+            if (!isFunc[r][c]) drawAlignment(baseModules, isFunc, r, c)
         }
     }
 
     // Dark module
-    modules[4 * spec.v + 9][8] = 1
+    baseModules[4 * spec.v + 9][8] = 1
     isFunc[4 * spec.v + 9][8] = true
 
-    // Reserve format areas with Mask 0 initially
-    writeFormatInfo(modules, isFunc, 0)
+    // Reserve format areas so zig-zag data placement skips them
+    writeFormatInfo(baseModules, isFunc, 0)
 
-    // Place data bits in zig-zag columns
+    // Place unmasked data bits in ISO/IEC 18004 zig-zag columns (strict alternating parity)
     let bitIndex = 0
     const totalBits = codewords.length * 8
+    let upward = true
     for (let right = size - 1; right >= 1; right -= 2) {
         if (right === 6) right = 5
-        const upward = ((size - 1 - right) / 2) % 2 === 0
         for (let vert = 0; vert < size; vert++) {
             const r = upward ? size - 1 - vert : vert
             for (let j = 0; j < 2; j++) {
@@ -249,17 +384,36 @@ export function generateQrMatrix(text: string): number[][] {
                     dark = (cw >>> (7 - (bitIndex & 7))) & 1
                     bitIndex++
                 }
-                // Apply Mask 0: (r + c) % 2 === 0
-                if ((r + c) % 2 === 0) dark ^= 1
-                modules[r][c] = dark
+                baseModules[r][c] = dark
             }
+        }
+        upward = !upward
+    }
+
+    // Evaluate all 8 ISO/IEC 18004 mask patterns and pick the lowest penalty
+    let bestModules = baseModules
+    let bestPenalty = Infinity
+    for (let mask = 0; mask < 8; mask++) {
+        const candidate: number[][] = baseModules.map((row) => row.slice())
+        for (let r = 0; r < size; r++) {
+            for (let c = 0; c < size; c++) {
+                if (!isFunc[r][c] && maskCondition(mask, r, c)) {
+                    candidate[r][c] ^= 1
+                }
+            }
+        }
+        writeFormatInfo(candidate, isFunc, mask)
+        const penalty = computePenalty(candidate)
+        if (penalty < bestPenalty) {
+            bestPenalty = penalty
+            bestModules = candidate
         }
     }
 
-    return modules
+    return bestModules
 }
 
-export function generateQrSvgDataUrl(text: string, quietZone = 2): string {
+export function generateQrSvgDataUrl(text: string, quietZone = 4): string {
     const matrix = generateQrMatrix(text)
     const size = matrix.length
     const total = size + quietZone * 2

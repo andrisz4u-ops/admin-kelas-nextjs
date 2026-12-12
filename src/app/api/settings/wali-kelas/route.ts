@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import bcrypt from "bcryptjs"
+import crypto from "crypto"
 import { validateProfilePhotoUrl, hasActiveSession, isPrismaErrorCode } from "@/lib/security"
 import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
@@ -20,7 +21,7 @@ export async function GET() {
         })
 
         const users = await prisma.user.findMany({
-            where: { role: "guru" },
+            where: { role: "guru", isActive: true },
             select: {
                 id: true,
                 username: true,
@@ -125,7 +126,8 @@ export async function POST(request: Request) {
                 updatePayload.tokenVersion = { increment: 1 }
                 createPasswordHash = hashedPassword
             } else {
-                createPasswordHash = await bcrypt.hash("guru123", 10)
+                const generatedPassword = crypto.randomBytes(12).toString("base64url")
+                createPasswordHash = await bcrypt.hash(generatedPassword, 10)
             }
 
             if (validatedPhoto !== undefined) {
@@ -152,7 +154,7 @@ export async function POST(request: Request) {
                 })
 
                 const existingUser = await tx.user.findFirst({
-                    where: { kelas: item.kelas, role: "guru" }
+                    where: { kelas: item.kelas, role: "guru", isActive: true }
                 })
 
                 if (existingUser) {

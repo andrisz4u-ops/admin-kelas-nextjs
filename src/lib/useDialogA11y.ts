@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, RefObject } from "react"
+import { useEffect, useRef, RefObject } from "react"
 
 const FOCUSABLE_SELECTOR = [
     'a[href]',
@@ -13,12 +13,13 @@ const FOCUSABLE_SELECTOR = [
 
 let activeScrollLocks = 0
 let previousBodyOverflow = ""
+const dialogStack: symbol[] = []
 
 /**
  * Provides WCAG 2.1 AA dialog accessibility:
  * - Reference-counted body scroll lock (safe for nested modals/dialogs)
- * - Escape key dismissal
- * - Focus trap (Tab / Shift+Tab stays inside dialog)
+ * - Stacked dialog management so only the topmost dialog handles Escape & Tab
+ * - Stable refs for onClose/disabled to avoid focus stealing on re-renders
  * - Initial focus into dialog & focus restoration to trigger element on close
  */
 export function useDialogA11y(
@@ -27,8 +28,16 @@ export function useDialogA11y(
     onClose: () => void,
     disabled = false
 ) {
+    const onCloseRef = useRef(onClose)
+    const disabledRef = useRef(disabled)
+    onCloseRef.current = onClose
+    disabledRef.current = disabled
+
     useEffect(() => {
         if (!isOpen) return
+
+        const dialogId = Symbol("dialog")
+        dialogStack.push(dialogId)
 
         const previouslyFocused = document.activeElement as HTMLElement | null
 
@@ -41,22 +50,31 @@ export function useDialogA11y(
 
         // Move focus into dialog on next animation frame
         const rafId = window.requestAnimationFrame(() => {
+            if (dialogStack[dialogStack.length - 1] !== dialogId) return
             const container = containerRef.current
             if (!container) return
             if (container.contains(document.activeElement)) return
-            const focusables = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+            const focusables = Array.from(
+                container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+            ).filter((el) => el.offsetParent !== null)
             if (focusables.length > 0) {
-                focusables[0].focus()
+                const preferred =
+                    focusables.find((el) => el.hasAttribute("autofocus")) ||
+                    focusables.find((el) => el.matches("input, select, textarea")) ||
+                    focusables[0]
+                preferred.focus()
             } else {
                 container.focus()
             }
         })
 
         const handleKeyDown = (e: KeyboardEvent) => {
+            if (dialogStack[dialogStack.length - 1] !== dialogId) return
+
             if (e.key === "Escape") {
-                if (!disabled) {
+                if (!disabledRef.current) {
                     e.stopPropagation()
-                    onClose()
+                    onCloseRef.current()
                 }
                 return
             }
@@ -94,6 +112,11 @@ export function useDialogA11y(
             window.cancelAnimationFrame(rafId)
             window.removeEventListener("keydown", handleKeyDown)
 
+            const stackIdx = dialogStack.lastIndexOf(dialogId)
+            if (stackIdx !== -1) {
+                dialogStack.splice(stackIdx, 1)
+            }
+
             activeScrollLocks = Math.max(0, activeScrollLocks - 1)
             if (activeScrollLocks === 0) {
                 document.body.style.overflow = previousBodyOverflow
@@ -103,5 +126,5 @@ export function useDialogA11y(
                 previouslyFocused.focus()
             }
         }
-    }, [isOpen, containerRef, onClose, disabled])
+    }, [isOpen, containerRef])
 }

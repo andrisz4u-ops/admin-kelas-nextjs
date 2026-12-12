@@ -18,6 +18,20 @@ const JENIS_LABEL: Record<string, string> = {
     PENGHAPUSAN: "Berita Acara Penghapusan",
 }
 
+class MutasiHttpError extends Error {
+    status: number
+    constructor(status: number, message: string) {
+        super(message)
+        this.status = status
+    }
+}
+
+function isOwnClassLocation(lokasi: string | null | undefined, userKelas: number | null | undefined): boolean {
+    if (!userKelas || !lokasi) return false
+    const norm = lokasi.trim().toLowerCase().replace(/\s+/g, " ")
+    return norm === `kelas ${userKelas}` || norm === `ruang kelas ${userKelas}`
+}
+
 // GET - List riwayat mutasi aset (optional ?asetId=)
 export async function GET(request: Request) {
     try {
@@ -147,6 +161,20 @@ export async function POST(request: Request) {
                 return null
             }
 
+            if (existing.statusAset === "dihapuskan") {
+                throw new MutasiHttpError(
+                    409,
+                    "Aset ini sudah berstatus dihapuskan dan tidak dapat dimutasi lagi."
+                )
+            }
+
+            if (session.user.role !== "admin" && !isOwnClassLocation(existing.lokasi, session.user.kelas)) {
+                throw new MutasiHttpError(
+                    403,
+                    "Akses ditolak: Anda hanya dapat mencatat mutasi untuk aset yang berada di ruang kelas Anda sendiri."
+                )
+            }
+
             const mutasi = await tx.mutasiAset.create({
                 data: {
                     asetId: existing.id,
@@ -227,6 +255,9 @@ export async function POST(request: Request) {
             { status: 201 }
         )
     } catch (error) {
+        if (error instanceof MutasiHttpError) {
+            return NextResponse.json({ error: error.message }, { status: error.status })
+        }
         console.error("Error recording mutasi aset:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

@@ -107,7 +107,8 @@ const BULAN_ID = [
  * Standard Indonesian SD Prota/Promes formula:
  * - totalWeeks: weekday-containing Monday-Friday calendar weeks in the month within the range
  * - holidayDays: Mon-Fri dates inside the range marked as holiday
- * - nonEffectiveWeeks: floor(holidayDays / 3) (capped at totalWeeks) — weeks with >=3 holiday days count as non-effective
+ * - nonEffectiveWeeks: actual calendar weeks in the month having >= 3 holiday school-days
+ *   (or where all school-days in that week within the month/range are holidays)
  * - effectiveWeeks: Math.max(0, totalWeeks - nonEffectiveWeeks)
  */
 export function computeRincianPekanEfektif(
@@ -122,7 +123,7 @@ export function computeRincianPekanEfektif(
     const monthMap = new Map<string, {
         year: number
         month: number
-        weekKeys: Set<string>
+        weeks: Map<string, { schoolDays: number; holidayDays: number }>
         effectiveDays: number
         holidayDays: number
     }>()
@@ -137,17 +138,24 @@ export function computeRincianPekanEfektif(
             const m = cur.getUTCMonth()
             const key = `${y}-${String(m + 1).padStart(2, "0")}`
             if (!monthMap.has(key)) {
-                monthMap.set(key, { year: y, month: m, weekKeys: new Set(), effectiveDays: 0, holidayDays: 0 })
+                monthMap.set(key, { year: y, month: m, weeks: new Map(), effectiveDays: 0, holidayDays: 0 })
             }
             const bucket = monthMap.get(key)!
             // ISO-like Monday week start key
             const monday = new Date(cur.getTime())
             monday.setUTCDate(monday.getUTCDate() - ((dow + 6) % 7))
-            bucket.weekKeys.add(monday.toISOString().slice(0, 10))
+            const weekKey = monday.toISOString().slice(0, 10)
+            let weekStats = bucket.weeks.get(weekKey)
+            if (!weekStats) {
+                weekStats = { schoolDays: 0, holidayDays: 0 }
+                bucket.weeks.set(weekKey, weekStats)
+            }
+            weekStats.schoolDays += 1
 
             const ymd = cur.toISOString().slice(0, 10)
             if (holidayDates.has(ymd)) {
                 bucket.holidayDays += 1
+                weekStats.holidayDays += 1
             } else {
                 bucket.effectiveDays += 1
             }
@@ -156,8 +164,13 @@ export function computeRincianPekanEfektif(
     }
 
     return Array.from(monthMap.values()).map((b) => {
-        const totalWeeks = b.weekKeys.size
-        const nonEffectiveWeeks = Math.min(totalWeeks, Math.floor(b.holidayDays / 3))
+        const totalWeeks = b.weeks.size
+        let nonEffectiveWeeks = 0
+        for (const week of b.weeks.values()) {
+            if (week.holidayDays >= 3 || (week.schoolDays > 0 && week.holidayDays >= week.schoolDays)) {
+                nonEffectiveWeeks += 1
+            }
+        }
         const effectiveWeeks = Math.max(0, totalWeeks - nonEffectiveWeeks)
         return {
             month: b.month,

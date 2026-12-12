@@ -120,33 +120,51 @@ export async function PUT(
         }
 
         const nextDate = tanggal ? parseToUTCMidnight(tanggal) : existing.tanggal
+        if (Number.isNaN(nextDate.getTime())) {
+            return NextResponse.json({ error: "Format tanggal jurnal tidak valid" }, { status: 400 })
+        }
         const recalculatedPeriod = tanggal ? determineTahunAjaranSemester(nextDate) : null
+        const canEditParaf = userRole === "admin" || userRole === "kepsek" || userRole === "pengawas"
+
+        const updateData: Record<string, unknown> = {
+            kelas: validNextKelas,
+            tanggal: nextDate,
+            ...(recalculatedPeriod
+                ? {
+                      tahunAjaran: recalculatedPeriod.tahunAjaran,
+                      semester: recalculatedPeriod.semester,
+                  }
+                : {}),
+            jamKe: jamKe ?? existing.jamKe,
+            mapel: mapel ?? existing.mapel,
+            materi: materi ?? existing.materi,
+            metode: metode || existing.metode || "-",
+            catatan: catatan !== undefined ? catatan : existing.catatan,
+            siswaAbsen: siswaAbsen !== undefined ? siswaAbsen : existing.siswaAbsen,
+            kategori: kategori || existing.kategori || "KBM",
+            jmlSakit: safeInt(jmlSakit, existing.jmlSakit ?? 0),
+            jmlIzin: safeInt(jmlIzin, existing.jmlIzin ?? 0),
+            jmlAlpha: safeInt(jmlAlpha, existing.jmlAlpha ?? 0),
+            jmlHadir: safeNullableInt(jmlHadir, existing.jmlHadir),
+            jmlTdkHadir: safeInt(jmlTdkHadir, existing.jmlTdkHadir ?? 0),
+        }
+
+        // Only admin, kepsek, or pengawas may modify supervisor paraf
+        if (canEditParaf && paraf !== undefined) {
+            updateData.paraf = paraf || null
+        }
 
         const jurnal = await prisma.jurnal.update({
             where: { id },
-            data: {
-                kelas: validNextKelas,
-                tanggal: nextDate,
-                ...(recalculatedPeriod
-                    ? {
-                          tahunAjaran: recalculatedPeriod.tahunAjaran,
-                          semester: recalculatedPeriod.semester,
-                      }
-                    : {}),
-                jamKe: jamKe ?? existing.jamKe,
-                mapel: mapel ?? existing.mapel,
-                materi: materi ?? existing.materi,
-                metode: metode || existing.metode || "-",
-                catatan: catatan !== undefined ? catatan : existing.catatan,
-                siswaAbsen: siswaAbsen !== undefined ? siswaAbsen : existing.siswaAbsen,
-                kategori: kategori || existing.kategori || "KBM",
-                jmlSakit: safeInt(jmlSakit, existing.jmlSakit ?? 0),
-                jmlIzin: safeInt(jmlIzin, existing.jmlIzin ?? 0),
-                jmlAlpha: safeInt(jmlAlpha, existing.jmlAlpha ?? 0),
-                jmlHadir: safeNullableInt(jmlHadir, existing.jmlHadir),
-                jmlTdkHadir: safeInt(jmlTdkHadir, existing.jmlTdkHadir ?? 0),
-                paraf: paraf !== undefined ? (paraf || null) : existing.paraf,
-            },
+            data: updateData,
+        })
+
+        await logActivity({
+            userId: session.user.id,
+            action: "UPDATE",
+            details: `Memperbarui jurnal kelas ${validNextKelas} (${String(mapel ?? existing.mapel)})`,
+            metadata: { jurnalId: id, kelas: validNextKelas, mapel: String(mapel ?? existing.mapel) },
+            ipAddress: extractRequestIp(request.headers),
         })
 
         return NextResponse.json(jurnal)
@@ -192,8 +210,19 @@ export async function DELETE(
 
         await prisma.jurnal.delete({ where: { id } })
 
+        await logActivity({
+            userId: session.user.id,
+            action: "DELETE",
+            details: `Menghapus jurnal kelas ${existing.kelas} (${existing.mapel})`,
+            metadata: { jurnalId: id, kelas: existing.kelas, mapel: existing.mapel },
+            ipAddress: extractRequestIp(request.headers),
+        })
+
         return NextResponse.json({ message: "Jurnal deleted" })
     } catch (error) {
+        if (isPrismaErrorCode(error, "P2025")) {
+            return NextResponse.json({ error: "Jurnal tidak ditemukan" }, { status: 404 })
+        }
         console.error("Error deleting jurnal:", error)
         return NextResponse.json({ error: "Internal server error" }, { status: 500 })
     }

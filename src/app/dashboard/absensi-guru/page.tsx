@@ -344,7 +344,7 @@ export default function AbsensiGuruPage() {
 
     const hadirCount = teachers.filter((t) => {
         const att = getAttendanceForTeacher(t.id)
-        return att && (att.status || "H") === "H"
+        return att?.status === "H"
     }).length
     const izinSakitDlCutiCount = teachers.filter((t) => {
         const st = getAttendanceForTeacher(t.id)?.status
@@ -522,13 +522,13 @@ export default function AbsensiGuruPage() {
                             <tbody>
                                 {teachers.map((teacher, idx) => {
                                     const att = getAttendanceForTeacher(teacher.id)
-                                    const curStatus = att?.status || "H"
+                                    const curStatus = att?.status || ""
                                     const roleMeta = getRoleMeta(teacher)
 
                                     return (
-                                        <tr key={teacher.id}>
+                                        <tr key={teacher.id} className="group">
                                             <td className="text-center text-[var(--ink-muted)] tabular-nums">{idx + 1}</td>
-                                            <td className="sticky left-0 z-[5] bg-white">
+                                            <td className="sticky left-0 z-[5] bg-white group-hover:bg-[#f8fafc] transition-colors">
                                                 <div className="font-semibold text-[var(--ink-primary)]">{teacher.name}</div>
                                                 <div className="mt-1">
                                                     <StatusBadge tone={roleMeta.tone} size="xs">
@@ -544,6 +544,7 @@ export default function AbsensiGuruPage() {
                                                     onChange={(e) => updateAttendance(teacher.id, "status", e.target.value)}
                                                     className={`h-9 px-2.5 rounded-[10px] text-xs font-semibold border outline-none transition-colors cursor-pointer disabled:cursor-default ${getStatusSelectClass(curStatus)}`}
                                                 >
+                                                    <option value="">-- Belum Diisi --</option>
                                                     {TEACHER_STATUS_OPTIONS.map((opt) => (
                                                         <option key={opt.value} value={opt.value}>
                                                             {opt.value} — {opt.label}
@@ -936,7 +937,7 @@ function SignatureModal({
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
                         <div className="flex flex-wrap items-center gap-2">
                             <Button variant="outline" size="sm" onClick={handleUndo} disabled={!canUndo}>
-                                Undo
+                                Urungkan
                             </Button>
                             <Button variant="outline" size="sm" onClick={clearCanvas}>
                                 Hapus

@@ -1,7 +1,7 @@
 "use client"
 
 import { useSession } from "next-auth/react"
-import { useEffect, useMemo, useState, useCallback } from "react"
+import { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import toast from "react-hot-toast"
 import { exportJsonToExcel } from "@/lib/browserExcel"
 import {
@@ -627,6 +627,7 @@ export default function AsetPage() {
     const [saving, setSaving] = useState(false)
     const [exporting, setExporting] = useState(false)
     const [importing, setImporting] = useState(false)
+    const importFileInputRef = useRef<HTMLInputElement>(null)
 
     const [pendingDelete, setPendingDelete] = useState<Aset | null>(null)
     const [deleting, setDeleting] = useState(false)
@@ -1067,20 +1068,25 @@ export default function AsetPage() {
                                 >
                                     Template Excel
                                 </Button>
-                                <label
-                                    className={`inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--ink-secondary)] hover:bg-slate-50 hover:text-[var(--ink-primary)] hover:border-slate-400 shadow-2xs text-xs px-3 py-1.5 gap-1.5 min-h-[32px] ${
-                                        importing ? "opacity-50 pointer-events-none" : "cursor-pointer"
-                                    }`}
+                                <input
+                                    ref={importFileInputRef}
+                                    type="file"
+                                    accept=".xlsx,.xls"
+                                    onChange={handleImport}
+                                    disabled={importing}
+                                    className="sr-only"
+                                    tabIndex={-1}
+                                    aria-hidden="true"
+                                />
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    loading={importing}
+                                    onClick={() => importFileInputRef.current?.click()}
                                 >
-                                    <span>{importing ? "Mengimpor..." : "Import Excel"}</span>
-                                    <input
-                                        type="file"
-                                        accept=".xlsx,.xls"
-                                        onChange={handleImport}
-                                        disabled={importing}
-                                        className="hidden"
-                                    />
-                                </label>
+                                    {importing ? "Mengimpor..." : "Import Excel"}
+                                </Button>
                             </>
                         )}
                     </>
@@ -1153,6 +1159,7 @@ export default function AsetPage() {
                             <button
                                 key={kib.value}
                                 type="button"
+                                aria-pressed={active}
                                 onClick={() => {
                                     setFilterKib(active ? "" : kib.value)
                                     setCurrentPage(1)

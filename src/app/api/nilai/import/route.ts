@@ -342,84 +342,100 @@ export async function POST(request: NextRequest) {
         const uniqueSiswaIds = Array.from(new Set(entries.map((e) => e.siswaId)))
         const uniqueJenis = Array.from(new Set(entries.map((e) => e.jenisNilai)))
 
-        const importedCount = await prisma.$transaction(async (tx) => {
-            const existingRows = await tx.nilai.findMany({
-                where: {
-                    siswaId: { in: uniqueSiswaIds },
-                    kelas,
-                    tahunAjaran,
-                    semester,
-                    mapel,
-                    jenisNilai: { in: uniqueJenis },
-                },
-                select: { siswaId: true, jenisNilai: true, nilai: true },
-            })
+        const UPSERT_CHUNK_SIZE = 20
+        const AUDIT_CHUNK_SIZE = 500
 
-            const existingMap = new Map<string, number>()
-            for (const row of existingRows) {
-                existingMap.set(`${row.siswaId}|${row.jenisNilai}`, row.nilai)
-            }
-
-            const auditLogs: Array<{
-                userId: string
-                siswaId: string
-                kelas: number
-                tahunAjaran: string
-                semester: number
-                mapel: string
-                jenisNilai: string
-                nilaiLama: number | null
-                nilaiBaru: number
-                action: string
-            }> = []
-
-            for (const entry of entries) {
-                const key = `${entry.siswaId}|${entry.jenisNilai}`
-                const prev = existingMap.get(key)
-
-                await tx.nilai.upsert({
+        const importedCount = await prisma.$transaction(
+            async (tx) => {
+                const existingRows = await tx.nilai.findMany({
                     where: {
-                        siswaId_kelas_tahunAjaran_mapel_jenisNilai_semester: {
+                        siswaId: { in: uniqueSiswaIds },
+                        kelas,
+                        tahunAjaran,
+                        semester,
+                        mapel,
+                        jenisNilai: { in: uniqueJenis },
+                    },
+                    select: { siswaId: true, jenisNilai: true, nilai: true },
+                })
+
+                const existingMap = new Map<string, number>()
+                for (const row of existingRows) {
+                    existingMap.set(`${row.siswaId}|${row.jenisNilai}`, row.nilai)
+                }
+
+                const auditLogs: Array<{
+                    userId: string
+                    siswaId: string
+                    kelas: number
+                    tahunAjaran: string
+                    semester: number
+                    mapel: string
+                    jenisNilai: string
+                    nilaiLama: number | null
+                    nilaiBaru: number
+                    action: string
+                }> = []
+
+                for (let i = 0; i < entries.length; i += UPSERT_CHUNK_SIZE) {
+                    const chunk = entries.slice(i, i + UPSERT_CHUNK_SIZE)
+                    await Promise.all(
+                        chunk.map((entry) =>
+                            tx.nilai.upsert({
+                                where: {
+                                    siswaId_kelas_tahunAjaran_mapel_jenisNilai_semester: {
+                                        siswaId: entry.siswaId,
+                                        kelas,
+                                        tahunAjaran,
+                                        mapel,
+                                        jenisNilai: entry.jenisNilai,
+                                        semester,
+                                    },
+                                },
+                                update: { nilai: entry.nilai },
+                                create: {
+                                    siswaId: entry.siswaId,
+                                    kelas,
+                                    tahunAjaran,
+                                    mapel,
+                                    jenisNilai: entry.jenisNilai,
+                                    nilai: entry.nilai,
+                                    semester,
+                                },
+                            })
+                        )
+                    )
+
+                    for (const entry of chunk) {
+                        const key = `${entry.siswaId}|${entry.jenisNilai}`
+                        const prev = existingMap.get(key)
+                        auditLogs.push({
+                            userId: session.user.id,
                             siswaId: entry.siswaId,
                             kelas,
                             tahunAjaran,
+                            semester,
                             mapel,
                             jenisNilai: entry.jenisNilai,
-                            semester,
-                        },
-                    },
-                    update: { nilai: entry.nilai },
-                    create: {
-                        siswaId: entry.siswaId,
-                        kelas,
-                        tahunAjaran,
-                        mapel,
-                        jenisNilai: entry.jenisNilai,
-                        nilai: entry.nilai,
-                        semester,
-                    },
-                })
+                            nilaiLama: prev ?? null,
+                            nilaiBaru: entry.nilai,
+                            action: prev === undefined ? "CREATE" : "UPDATE",
+                        })
+                    }
+                }
 
-                auditLogs.push({
-                    userId: session.user.id,
-                    siswaId: entry.siswaId,
-                    kelas,
-                    tahunAjaran,
-                    semester,
-                    mapel,
-                    jenisNilai: entry.jenisNilai,
-                    nilaiLama: prev ?? null,
-                    nilaiBaru: entry.nilai,
-                    action: prev === undefined ? "CREATE" : "UPDATE",
-                })
-            }
+                if (auditLogs.length > 0 && tx.nilaiAuditLog) {
+                    for (let i = 0; i < auditLogs.length; i += AUDIT_CHUNK_SIZE) {
+                        await tx.nilaiAuditLog.createMany({
+                            data: auditLogs.slice(i, i + AUDIT_CHUNK_SIZE),
+                        })
+                    }
+                }
 
-            if (auditLogs.length > 0 && tx.nilaiAuditLog) {
-                await tx.nilaiAuditLog.createMany({ data: auditLogs })
-            }
-
-            return entries.length
-        })
+                return entries.length
+            },
+            { timeout: 30000, maxWait: 10000 }
+        )
 
         await logActivity({
             userId: session.user.id,

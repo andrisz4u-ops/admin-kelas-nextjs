@@ -110,14 +110,14 @@ export function generateRaporDeskripsi(params: {
     const lowerFirst = firstTp ? firstTp.charAt(0).toLowerCase() + firstTp.slice(1) : `materi inti ${mapelDisplay}`
     const lowerSecond = secondTp ? secondTp.charAt(0).toLowerCase() + secondTp.slice(1) : `penerapan konsep ${mapelDisplay}`
 
+    if (nilaiAkhir < kkm) {
+        return `Perlu bimbingan lebih lanjut dalam ${lowerFirst}${secondTp && secondTp !== firstTp ? ` dan ${lowerSecond}` : ""} agar mencapai KKTP (${kkm}).`
+    }
     if (nilaiAkhir >= 90) {
         return `Menunjukkan penguasaan yang sangat baik dalam ${lowerFirst}${secondTp && secondTp !== firstTp ? ` serta ${lowerSecond}` : ""}.`
     }
     if (nilaiAkhir >= 80) {
         return `Menunjukkan penguasaan yang baik dalam ${lowerFirst}. Terus pertahankan ketelitian pada ${lowerSecond}.`
     }
-    if (nilaiAkhir >= kkm) {
-        return `Cukup memahami ${lowerFirst}, namun masih perlu penguatan dalam ${lowerSecond}.`
-    }
-    return `Perlu bimbingan lebih lanjut dalam ${lowerFirst}${secondTp && secondTp !== firstTp ? ` dan ${lowerSecond}` : ""} agar mencapai KKTP (${kkm}).`
+    return `Cukup memahami ${lowerFirst}, namun masih perlu penguatan dalam ${lowerSecond}.`
 }

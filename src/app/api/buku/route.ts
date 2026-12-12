@@ -8,30 +8,38 @@ import { logActivity, extractRequestIp } from "@/lib/activityLog"
 
 async function enrichBooksWithStock<T extends { id: string; jumlahCopy: number }>(books: T[]) {
     const borrowedMap = new Map<string, number>()
+    const lostMap = new Map<string, number>()
 
     if (books.length > 0 && typeof prisma.peminjamanBuku?.groupBy === "function") {
         const ids = books.map((b) => b.id)
         const grouped = await prisma.peminjamanBuku.groupBy({
-            by: ["bukuId"],
+            by: ["bukuId", "status"],
             where: {
-                status: "dipinjam",
+                status: { in: ["dipinjam", "hilang"] },
                 bukuId: { in: ids },
             },
             _sum: { jumlah: true },
         })
         if (Array.isArray(grouped)) {
             for (const row of grouped) {
-                borrowedMap.set(row.bukuId, row._sum?.jumlah ?? 0)
+                const qty = row._sum?.jumlah ?? 0
+                if (row.status === "hilang") {
+                    lostMap.set(row.bukuId, (lostMap.get(row.bukuId) ?? 0) + qty)
+                } else {
+                    borrowedMap.set(row.bukuId, (borrowedMap.get(row.bukuId) ?? 0) + qty)
+                }
             }
         }
     }
 
     return books.map((b) => {
         const sedangDipinjam = borrowedMap.get(b.id) ?? 0
+        const hilang = lostMap.get(b.id) ?? 0
         return {
             ...b,
             sedangDipinjam,
-            tersedia: Math.max(0, b.jumlahCopy - sedangDipinjam),
+            hilang,
+            tersedia: Math.max(0, b.jumlahCopy - sedangDipinjam - hilang),
         }
     })
 }

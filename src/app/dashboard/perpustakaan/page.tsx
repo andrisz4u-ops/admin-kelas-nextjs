@@ -1,7 +1,7 @@
 "use client"
 
 import { useSession } from "next-auth/react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import toast from "react-hot-toast"
 import { exportJsonToExcel } from "@/lib/browserExcel"
 import { getWIBDateString } from "@/lib/dateUtils"
@@ -188,6 +188,7 @@ export default function PerpustakaanPage() {
     const [saving, setSaving] = useState(false)
     const [exporting, setExporting] = useState(false)
     const [importing, setImporting] = useState(false)
+    const importFileInputRef = useRef<HTMLInputElement>(null)
 
     // Online search states
     const [showSearchModal, setShowSearchModal] = useState(false)
@@ -223,6 +224,7 @@ export default function PerpustakaanPage() {
     const [loadingPeminjaman, setLoadingPeminjaman] = useState(true)
     const [peminjamanStatusFilter, setPeminjamanStatusFilter] = useState<CirculationFilter>("all")
     const [peminjamanSearch, setPeminjamanSearch] = useState("")
+    const [sirkulasiPage, setSirkulasiPage] = useState(1)
     const [returningId, setReturningId] = useState<string | null>(null)
     const [pendingMarkLost, setPendingMarkLost] = useState<PeminjamanRecord | null>(null)
     const [markingLost, setMarkingLost] = useState(false)
@@ -858,6 +860,7 @@ export default function PerpustakaanPage() {
     })
 
     const totalPages = Math.max(1, Math.ceil(filteredBuku.length / itemsPerPage))
+    const sirkulasiTotalPages = Math.max(1, Math.ceil(filteredPeminjaman.length / itemsPerPage))
 
     useEffect(() => {
         if (currentPage > totalPages) {
@@ -865,8 +868,16 @@ export default function PerpustakaanPage() {
         }
     }, [currentPage, totalPages])
 
+    useEffect(() => {
+        if (sirkulasiPage > sirkulasiTotalPages) {
+            setSirkulasiPage(sirkulasiTotalPages)
+        }
+    }, [sirkulasiPage, sirkulasiTotalPages])
+
     const startIndex = (currentPage - 1) * itemsPerPage
     const paginatedBuku = filteredBuku.slice(startIndex, startIndex + itemsPerPage)
+    const sirkulasiStartIndex = (sirkulasiPage - 1) * itemsPerPage
+    const paginatedPeminjaman = filteredPeminjaman.slice(sirkulasiStartIndex, sirkulasiStartIndex + itemsPerPage)
     const hasActiveFilters = Boolean(searchQuery || filterKategori || filterKelas)
 
     const totalEksemplar = bukuList.reduce((acc, b) => acc + b.jumlahCopy, 0)
@@ -947,20 +958,25 @@ export default function PerpustakaanPage() {
                                     >
                                         Template Excel
                                     </Button>
-                                    <label
-                                        className={`inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--ink-secondary)] hover:bg-slate-50 hover:text-[var(--ink-primary)] hover:border-slate-400 shadow-2xs text-xs px-3 py-1.5 gap-1.5 min-h-[32px] ${
-                                            importing ? "opacity-50 pointer-events-none" : "cursor-pointer"
-                                        }`}
+                                    <input
+                                        ref={importFileInputRef}
+                                        type="file"
+                                        accept=".xlsx,.xls"
+                                        onChange={handleImport}
+                                        disabled={importing}
+                                        className="sr-only"
+                                        tabIndex={-1}
+                                        aria-hidden="true"
+                                    />
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        loading={importing}
+                                        onClick={() => importFileInputRef.current?.click()}
                                     >
-                                        <span>{importing ? "Mengimpor..." : "Import Excel"}</span>
-                                        <input
-                                            type="file"
-                                            accept=".xlsx,.xls"
-                                            onChange={handleImport}
-                                            disabled={importing}
-                                            className="hidden"
-                                        />
-                                    </label>
+                                        {importing ? "Mengimpor..." : "Import Excel"}
+                                    </Button>
                                 </>
                             )}
                         </>
@@ -1165,6 +1181,7 @@ export default function PerpustakaanPage() {
                                         type="button"
                                         onClick={() => setViewMode("table")}
                                         aria-label="Tampilan tabel"
+                                        aria-pressed={viewMode === "table"}
                                         className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                                             viewMode === "table"
                                                 ? "bg-white text-[var(--brand-primary)] shadow-2xs"
@@ -1177,6 +1194,7 @@ export default function PerpustakaanPage() {
                                         type="button"
                                         onClick={() => setViewMode("grid")}
                                         aria-label="Tampilan kartu"
+                                        aria-pressed={viewMode === "grid"}
                                         className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                                             viewMode === "grid"
                                                 ? "bg-white text-[var(--brand-primary)] shadow-2xs"
@@ -1551,7 +1569,10 @@ export default function PerpustakaanPage() {
                                 <Button
                                     variant="danger"
                                     size="sm"
-                                    onClick={() => setPeminjamanStatusFilter("terlambat")}
+                                    onClick={() => {
+                                        setPeminjamanStatusFilter("terlambat")
+                                        setSirkulasiPage(1)
+                                    }}
                                 >
                                     Lihat Terlambat
                                 </Button>
@@ -1569,7 +1590,11 @@ export default function PerpustakaanPage() {
                                         <button
                                             key={f.value}
                                             type="button"
-                                            onClick={() => setPeminjamanStatusFilter(f.value)}
+                                            aria-pressed={active}
+                                            onClick={() => {
+                                                setPeminjamanStatusFilter(f.value)
+                                                setSirkulasiPage(1)
+                                            }}
                                             className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer border ${
                                                 active
                                                     ? "bg-[var(--brand-primary)] text-white border-[var(--brand-primary)] shadow-2xs"
@@ -1598,13 +1623,19 @@ export default function PerpustakaanPage() {
                                         aria-label="Cari sirkulasi berdasarkan peminjam, NIS, atau judul buku"
                                         placeholder="Cari peminjam, NIS, judul..."
                                         value={peminjamanSearch}
-                                        onChange={(e) => setPeminjamanSearch(e.target.value)}
+                                        onChange={(e) => {
+                                            setPeminjamanSearch(e.target.value)
+                                            setSirkulasiPage(1)
+                                        }}
                                         className="input-field pl-9 pr-8"
                                     />
                                     {peminjamanSearch && (
                                         <button
                                             type="button"
-                                            onClick={() => setPeminjamanSearch("")}
+                                            onClick={() => {
+                                                setPeminjamanSearch("")
+                                                setSirkulasiPage(1)
+                                            }}
                                             aria-label="Hapus pencarian sirkulasi"
                                             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[var(--ink-primary)] cursor-pointer"
                                         >
@@ -1691,7 +1722,7 @@ export default function PerpustakaanPage() {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {filteredPeminjaman.map((item) => {
+                                        {paginatedPeminjaman.map((item) => {
                                             const overdueDays =
                                                 item.status === "dipinjam"
                                                     ? getDaysOverdue(item.jatuhTempo, todayWib)
@@ -1821,6 +1852,56 @@ export default function PerpustakaanPage() {
                             </div>
                         </div>
                     )}
+
+                    {/* Sirkulasi Pagination */}
+                    {filteredPeminjaman.length > itemsPerPage && (
+                        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+                            <p className="text-xs text-[var(--ink-muted)] tabular-nums">
+                                Menampilkan {sirkulasiStartIndex + 1}–{Math.min(sirkulasiStartIndex + itemsPerPage, filteredPeminjaman.length)} dari{" "}
+                                <strong className="text-[var(--ink-primary)]">{filteredPeminjaman.length}</strong> catatan peminjaman
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setSirkulasiPage((p) => Math.max(1, p - 1))}
+                                    disabled={sirkulasiPage === 1}
+                                >
+                                    Sebelumnya
+                                </Button>
+                                <div className="flex items-center gap-1">
+                                    {Array.from({ length: sirkulasiTotalPages }, (_, i) => i + 1)
+                                        .filter((page) => page === 1 || page === sirkulasiTotalPages || Math.abs(page - sirkulasiPage) <= 1)
+                                        .map((page, idx, arr) => (
+                                            <span key={page} className="flex items-center">
+                                                {idx > 0 && arr[idx - 1] !== page - 1 && (
+                                                    <span className="px-1.5 text-xs text-[var(--ink-subtle)]">...</span>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSirkulasiPage(page)}
+                                                    className={`w-8 h-8 rounded-[10px] text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                                                        sirkulasiPage === page
+                                                            ? "bg-[var(--brand-primary)] text-white"
+                                                            : "bg-white border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-slate-50"
+                                                    }`}
+                                                >
+                                                    {page}
+                                                </button>
+                                            </span>
+                                        ))}
+                                </div>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setSirkulasiPage((p) => Math.min(sirkulasiTotalPages, p + 1))}
+                                    disabled={sirkulasiPage === sirkulasiTotalPages}
+                                >
+                                    Berikutnya
+                                </Button>
+                            </div>
+                        </div>
+                    )}
                 </>
             )}
 
@@ -1872,6 +1953,7 @@ export default function PerpustakaanPage() {
                         <div className="inline-flex items-center p-1 bg-slate-100 rounded-[10px] border border-[var(--border-subtle)] w-full">
                             <button
                                 type="button"
+                                aria-pressed={borrowerMode === "siswa"}
                                 onClick={() => {
                                     setBorrowerMode("siswa")
                                     setPinjamSiswaId("")
@@ -1887,6 +1969,7 @@ export default function PerpustakaanPage() {
                             </button>
                             <button
                                 type="button"
+                                aria-pressed={borrowerMode === "guru"}
                                 onClick={() => {
                                     setBorrowerMode("guru")
                                     setPinjamSiswaId("")

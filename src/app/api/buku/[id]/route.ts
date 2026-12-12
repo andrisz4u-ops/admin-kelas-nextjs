@@ -50,6 +50,34 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
             return NextResponse.json({ error: "Jumlah copy minimal 1" }, { status: 400 })
         }
 
+        const existingBuku =
+            typeof prisma.buku?.findUnique === "function"
+                ? await prisma.buku.findUnique({ where: { id }, select: { jumlahCopy: true } })
+                : undefined
+        if (existingBuku === null) {
+            return NextResponse.json({ error: "Buku tidak ditemukan" }, { status: 404 })
+        }
+
+        if (
+            (!existingBuku || parsedCopy < existingBuku.jumlahCopy) &&
+            typeof prisma.peminjamanBuku?.aggregate === "function"
+        ) {
+            const agg = await prisma.peminjamanBuku.aggregate({
+                where: { bukuId: id, status: { in: ["dipinjam", "hilang"] } },
+                _sum: { jumlah: true },
+            })
+            const unavailableCount = agg?._sum?.jumlah ?? 0
+            if (parsedCopy < unavailableCount) {
+                return NextResponse.json(
+                    {
+                        error: `Jumlah copy (${parsedCopy}) tidak dapat lebih rendah dari jumlah buku yang sedang dipinjam atau hilang (${unavailableCount} eksemplar).`,
+                        unavailableCount,
+                    },
+                    { status: 409 }
+                )
+            }
+        }
+
         const buku = await prisma.buku.update({
             where: { id },
             data: {

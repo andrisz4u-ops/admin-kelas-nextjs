@@ -694,9 +694,15 @@ export default function JadwalPage() {
                         <div className="flex flex-wrap items-center gap-2">
                             {/* View Switcher for guru_mapel, admin, kepsek, pengawas */}
                             {canSwitchOverview && (
-                                <div className="inline-flex rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs">
+                                <div
+                                    role="tablist"
+                                    aria-label="Mode tampilan jadwal"
+                                    className="inline-flex rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs"
+                                >
                                     <button
                                         type="button"
+                                        role="tab"
+                                        aria-selected={viewMode === "class"}
                                         onClick={() => setViewMode("class")}
                                         className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
                                             viewMode === "class"
@@ -708,6 +714,8 @@ export default function JadwalPage() {
                                     </button>
                                     <button
                                         type="button"
+                                        role="tab"
+                                        aria-selected={viewMode === "overview"}
                                         onClick={() => setViewMode("overview")}
                                         className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
                                             viewMode === "overview"
@@ -771,9 +779,15 @@ export default function JadwalPage() {
                             )}
 
                             {/* Semester Switcher */}
-                            <div className="inline-flex rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs">
+                            <div
+                                role="tablist"
+                                aria-label="Pilih semester"
+                                className="inline-flex rounded-[10px] border border-[var(--border-strong)] bg-white p-0.5 shadow-2xs"
+                            >
                                 <button
                                     type="button"
+                                    role="tab"
+                                    aria-selected={semester === 1}
                                     onClick={() => setSemester(1)}
                                     className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
                                         semester === 1
@@ -785,6 +799,8 @@ export default function JadwalPage() {
                                 </button>
                                 <button
                                     type="button"
+                                    role="tab"
+                                    aria-selected={semester === 2}
                                     onClick={() => setSemester(2)}
                                     className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-colors cursor-pointer ${
                                         semester === 2

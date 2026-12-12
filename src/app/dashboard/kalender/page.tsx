@@ -840,7 +840,7 @@ export default function KalenderAkademikPage() {
                             onClick={() => handleOpenAddEvent(dateStr)}
                             title="Tambah agenda pada tanggal ini"
                             aria-label={`Tambah agenda pada tanggal ${dateStr}`}
-                            className="no-print absolute top-1.5 right-1.5 z-10 opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 w-5 h-5 flex items-center justify-center rounded bg-[var(--brand-soft)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary)] hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                            className="no-print absolute top-1.5 right-1.5 z-10 opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 w-6 h-6 flex items-center justify-center rounded bg-[var(--brand-soft)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary)] hover:text-white text-xs font-bold transition-colors cursor-pointer"
                         >
                             +
                         </button>
@@ -1028,9 +1028,15 @@ export default function KalenderAkademikPage() {
 
             {/* Tab Switcher: Kalender Bulanan vs Rincian Pekan Efektif (RPE) */}
             <div className="no-print flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex rounded-[12px] border border-[var(--border-strong)] bg-white p-1 shadow-2xs">
+                <div
+                    role="tablist"
+                    aria-label="Mode tampilan kalender akademik"
+                    className="inline-flex rounded-[12px] border border-[var(--border-strong)] bg-white p-1 shadow-2xs"
+                >
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected={activeTab === "calendar"}
                         onClick={() => setActiveTab("calendar")}
                         className={`px-4 py-2 rounded-[9px] text-xs font-bold transition-colors cursor-pointer ${
                             activeTab === "calendar"
@@ -1042,6 +1048,8 @@ export default function KalenderAkademikPage() {
                     </button>
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected={activeTab === "rpe"}
                         onClick={() => setActiveTab("rpe")}
                         className={`px-4 py-2 rounded-[9px] text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-2 ${
                             activeTab === "rpe"
@@ -1357,7 +1365,7 @@ export default function KalenderAkademikPage() {
                             {/* Upcoming Events */}
                             <SectionCard title={`Agenda Mendatang (${tahunAjaran})`}>
                                 {stats.upcomingPreview.length > 0 ? (
-                                    <div className="space-y-2 text-xs max-h-64 overflow-y-auto pr-1">
+                                    <div className="space-y-2 text-xs max-h-64 overflow-y-auto pr-1 print-expand">
                                         {stats.upcomingPreview.map((ev) => (
                                             <button
                                                 type="button"

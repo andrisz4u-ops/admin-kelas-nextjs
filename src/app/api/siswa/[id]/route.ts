@@ -25,6 +25,14 @@ export async function GET(
             return NextResponse.json({ error: "Siswa tidak ditemukan" }, { status: 404 })
         }
 
+        // Blokir non-admin mengakses data siswa nonaktif
+        if (siswa.status === "nonaktif" && session.user.role !== "admin") {
+            return NextResponse.json(
+                { error: "Akses ditolak: Data siswa nonaktif hanya dapat diakses oleh admin." },
+                { status: 403 }
+            )
+        }
+
         // Isolasi PII lintas kelas untuk wali kelas biasa (kecuali alumni)
         if (session.user.role === "guru" && siswa.status !== "alumni" && (!session.user.kelas || siswa.kelas !== session.user.kelas)) {
             return NextResponse.json(

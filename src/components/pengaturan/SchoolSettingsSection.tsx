@@ -13,6 +13,8 @@ interface SchoolSettingsSectionProps {
     school: SchoolSettings
     setSchool: React.Dispatch<React.SetStateAction<SchoolSettings>>
     isAdmin: boolean
+    savedSchool?: SchoolSettings | null
+    onSavedSchool?: (saved: SchoolSettings) => void
 }
 
 const ALLOWED_LOGO_TYPES = ["image/png", "image/jpeg", "image/webp"]
@@ -21,11 +23,16 @@ export function SchoolSettingsSection({
     school,
     setSchool,
     isAdmin,
+    savedSchool,
+    onSavedSchool,
 }: SchoolSettingsSectionProps) {
     const { refreshSettings } = useSchoolSettings()
     const [saving, setSaving] = useState(false)
-    const savedSnapshotRef = useRef<string>(JSON.stringify(school))
-    const isDirty = JSON.stringify(school) !== savedSnapshotRef.current
+    const savedSnapshotRef = useRef<string>(JSON.stringify(savedSchool ?? school))
+    const logoSekolahInputRef = useRef<HTMLInputElement>(null)
+    const logoPemdaInputRef = useRef<HTMLInputElement>(null)
+    const baselineSnapshot = savedSchool ? JSON.stringify(savedSchool) : savedSnapshotRef.current
+    const isDirty = JSON.stringify(school) !== baselineSnapshot
 
     useUnsavedChanges(isDirty && isAdmin)
 
@@ -90,6 +97,7 @@ export function SchoolSettingsSection({
             if (res.ok) {
                 setSchool(payload)
                 savedSnapshotRef.current = JSON.stringify(payload)
+                onSavedSchool?.(payload)
                 toast.success("Informasi sekolah berhasil disimpan!")
                 await refreshSettings()
             } else {
@@ -157,19 +165,24 @@ export function SchoolSettingsSection({
                             </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <label
-                                htmlFor="school-logo-upload"
-                                className="inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--ink-secondary)] hover:bg-slate-50 hover:text-[var(--ink-primary)] shadow-2xs text-xs px-3 py-1.5 min-h-[32px] cursor-pointer"
+                            <input
+                                ref={logoSekolahInputRef}
+                                id="school-logo-upload"
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="sr-only"
+                                tabIndex={-1}
+                                aria-hidden="true"
+                                onChange={handleLogoUpload("logoSekolahUrl", "Logo Sekolah")}
+                            />
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => logoSekolahInputRef.current?.click()}
                             >
                                 Ganti Logo
-                                <input
-                                    id="school-logo-upload"
-                                    type="file"
-                                    accept="image/png,image/jpeg,image/webp"
-                                    className="hidden"
-                                    onChange={handleLogoUpload("logoSekolahUrl", "Logo Sekolah")}
-                                />
-                            </label>
+                            </Button>
                             {school.logoSekolahUrl && school.logoSekolahUrl !== "/logo-sekolah.png" && (
                                 <Button
                                     variant="outline"
@@ -215,19 +228,24 @@ export function SchoolSettingsSection({
                             </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <label
-                                htmlFor="school-logo-pemda-upload"
-                                className="inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--ink-secondary)] hover:bg-slate-50 hover:text-[var(--ink-primary)] shadow-2xs text-xs px-3 py-1.5 min-h-[32px] cursor-pointer"
+                            <input
+                                ref={logoPemdaInputRef}
+                                id="school-logo-pemda-upload"
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="sr-only"
+                                tabIndex={-1}
+                                aria-hidden="true"
+                                onChange={handleLogoUpload("logoPemdaUrl", "Logo Pemda")}
+                            />
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => logoPemdaInputRef.current?.click()}
                             >
                                 {school.logoPemdaUrl ? "Ganti Logo" : "Unggah Logo"}
-                                <input
-                                    id="school-logo-pemda-upload"
-                                    type="file"
-                                    accept="image/png,image/jpeg,image/webp"
-                                    className="hidden"
-                                    onChange={handleLogoUpload("logoPemdaUrl", "Logo Pemda")}
-                                />
-                            </label>
+                            </Button>
                             {school.logoPemdaUrl && (
                                 <Button
                                     variant="outline"

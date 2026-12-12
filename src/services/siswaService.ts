@@ -13,11 +13,19 @@ export interface KenaikanSnapshotEntry {
     tahunLulus: string | null
 }
 
+interface FromYearPriorRow {
+    siswaId: string
+    kelas: number
+    status: string
+}
+
 interface KenaikanLogMetadata {
     fromYear: string
     toYear: string
     previousSemesterAktif: number
     snapshot: KenaikanSnapshotEntry[]
+    fromYearCreatedIds?: string[]
+    fromYearPriorRows?: FromYearPriorRow[]
     rolledBack?: boolean
     rolledBackAt?: string
     perKelasBefore?: Record<number, number>
@@ -52,6 +60,12 @@ function parseKenaikanMetadata(raw: string | null | undefined): KenaikanLogMetad
                 previousSemesterAktif:
                     typeof parsed.previousSemesterAktif === "number" ? parsed.previousSemesterAktif : 1,
                 snapshot: parsed.snapshot,
+                fromYearCreatedIds: Array.isArray(parsed.fromYearCreatedIds)
+                    ? parsed.fromYearCreatedIds.filter((id): id is string => typeof id === "string")
+                    : undefined,
+                fromYearPriorRows: Array.isArray(parsed.fromYearPriorRows)
+                    ? parsed.fromYearPriorRows
+                    : undefined,
                 rolledBack: Boolean(parsed.rolledBack),
                 rolledBackAt: parsed.rolledBackAt,
                 perKelasBefore: parsed.perKelasBefore,
@@ -76,19 +90,35 @@ export const siswaService = {
         search?: string
         page?: number
         limit?: number
+        userRole?: string
     }) {
-        const { kelas, status = "aktif", tahunLulus, tahunAjaran, search, page, limit } = params
+        const { kelas, status = "aktif", tahunLulus, tahunAjaran, search, page, limit, userRole } = params
 
         const cleanTahunAjaran = tahunAjaran?.trim()
-        if (cleanTahunAjaran && kelas !== undefined && Number.isInteger(kelas) && kelas >= 1 && kelas <= 6) {
+        const isNonAdmin = Boolean(userRole && userRole !== "admin")
+
+        if (cleanTahunAjaran) {
             const settings = await prisma.schoolSettings?.findFirst?.({ select: { tahunAjaran: true } })
             const activeTahunAjaran = settings?.tahunAjaran || getDefaultAcademicYear()
 
             if (cleanTahunAjaran !== activeTahunAjaran) {
                 const riwayatWhere: Prisma.RiwayatKelasWhereInput = {
-                    kelas,
                     tahunAjaran: cleanTahunAjaran,
                 }
+                if (kelas !== undefined && Number.isInteger(kelas) && kelas >= 1 && kelas <= 6) {
+                    riwayatWhere.kelas = kelas
+                }
+
+                // Filter out "nonaktif" historical rows for non-admin roles and default active views
+                const excludeNonaktif = isNonAdmin || (status !== "all" && status !== "nonaktif")
+                if (status === "alumni") {
+                    riwayatWhere.status = "alumni"
+                } else if (status === "nonaktif" && !isNonAdmin) {
+                    riwayatWhere.status = "nonaktif"
+                } else if (excludeNonaktif) {
+                    riwayatWhere.status = { not: "nonaktif" }
+                }
+
                 if (search) {
                     riwayatWhere.siswa = {
                         OR: [
@@ -101,10 +131,17 @@ export const siswaService = {
                 const historyRows = await prisma.riwayatKelas.findMany({
                     where: riwayatWhere,
                     include: { siswa: true },
-                    orderBy: { siswa: { nama: "asc" } },
+                    orderBy:
+                        kelas !== undefined
+                            ? { siswa: { nama: "asc" } }
+                            : [{ kelas: "asc" }, { siswa: { nama: "asc" } }],
                 })
 
-                const historicalStudents = historyRows.map((row) => ({
+                const filteredHistory = excludeNonaktif
+                    ? historyRows.filter((row) => row.status !== "nonaktif")
+                    : historyRows
+
+                const historicalStudents = filteredHistory.map((row) => ({
                     ...row.siswa,
                     kelas: row.kelas,
                     status: row.status,
@@ -492,6 +529,11 @@ export const siswaService = {
 
         return prisma.$transaction(
             async (tx) => {
+                // Serialize concurrent promotion / rollback requests with a transaction-scoped Postgres advisory lock
+                if (typeof tx.$executeRaw === "function") {
+                    await tx.$executeRaw`SELECT pg_advisory_xact_lock(74202601)`
+                }
+
                 // Read schoolSettings inside transaction to avoid race condition
                 const settings = await tx.schoolSettings.findFirst()
                 const tahunAjaranSekarang = settings?.tahunAjaran || getDefaultAcademicYear()
@@ -559,16 +601,43 @@ export const siswaService = {
                     }
                 }
 
+                // Capture which students already had a fromYear RiwayatKelas row prior to promotion (for clean rollback)
+                const existingFromYearRows =
+                    currentActiveStudents.length > 0 && typeof tx.riwayatKelas?.findMany === "function"
+                        ? (await tx.riwayatKelas.findMany({
+                              where: {
+                                  tahunAjaran: tahunAjaranSekarang,
+                                  siswaId: { in: currentActiveStudents.map((s) => s.id) },
+                              },
+                              select: { siswaId: true, kelas: true, status: true },
+                          })) || []
+                        : []
+                const existingFromYearMap = new Map(existingFromYearRows.map((r) => [r.siswaId, r]))
+                const fromYearCreatedIds: string[] = []
+                const fromYearPriorRows: FromYearPriorRow[] = []
+                for (const s of currentActiveStudents) {
+                    const prior = existingFromYearMap.get(s.id)
+                    if (prior) {
+                        fromYearPriorRows.push({
+                            siswaId: s.id,
+                            kelas: prior.kelas,
+                            status: prior.status,
+                        })
+                    } else {
+                        fromYearCreatedIds.push(s.id)
+                    }
+                }
+
                 // 1. Bulk snapshot RiwayatKelas sebelum kenaikan (tahun ajaran lama)
+                // Siswa pindah/keluar (leftSet) tetap tercatat status "aktif" pada fromYear agar rekap/analitik tahun lama tetap memuat nilai mereka
                 if (currentActiveStudents.length > 0) {
                     await tx.riwayatKelas.createMany({
                         data: currentActiveStudents.map((s) => ({
                             siswaId: s.id,
                             tahunAjaran: tahunAjaranSekarang,
                             kelas: s.kelas,
-                            status: leftSet.has(s.id)
-                                ? "nonaktif"
-                                : s.kelas === 6 && !retainedSet.has(s.id)
+                            status:
+                                s.kelas === 6 && !retainedSet.has(s.id) && !leftSet.has(s.id)
                                     ? "alumni"
                                     : "aktif",
                         })),
@@ -644,6 +713,8 @@ export const siswaService = {
                         toYear: cleanTargetYear,
                         previousSemesterAktif,
                         snapshot,
+                        fromYearCreatedIds,
+                        fromYearPriorRows,
                         rolledBack: false,
                         perKelasBefore,
                         tahunAjaranSekarang,
@@ -710,6 +781,11 @@ export const siswaService = {
 
         return prisma.$transaction(
             async (tx) => {
+                // Serialize concurrent promotion / rollback requests with a transaction-scoped Postgres advisory lock
+                if (typeof tx.$executeRaw === "function") {
+                    await tx.$executeRaw`SELECT pg_advisory_xact_lock(74202601)`
+                }
+
                 // Re-read log inside transaction to guard against concurrent double-rollback
                 const lockedLog =
                     typeof tx.activityLog?.findUnique === "function"
@@ -762,6 +838,50 @@ export const siswaService = {
                             tahunAjaran: meta.toYear,
                             siswaId: { in: allStudentIds },
                         },
+                    })
+                }
+
+                // Kembalikan/hapus RiwayatKelas fromYear yang dibuat atau dimutasi saat promosi agar promosi ulang tidak terbentur status alumni/nonaktif lama
+                if (Array.isArray(meta.fromYearCreatedIds)) {
+                    if (meta.fromYearCreatedIds.length > 0) {
+                        await tx.riwayatKelas.deleteMany({
+                            where: {
+                                tahunAjaran: meta.fromYear,
+                                siswaId: { in: meta.fromYearCreatedIds },
+                            },
+                        })
+                    }
+                    if (
+                        Array.isArray(meta.fromYearPriorRows) &&
+                        meta.fromYearPriorRows.length > 0 &&
+                        typeof tx.riwayatKelas?.updateMany === "function"
+                    ) {
+                        const priorGroups = new Map<string, { kelas: number; status: string; ids: string[] }>()
+                        for (const row of meta.fromYearPriorRows) {
+                            const key = `${row.kelas}|${row.status}`
+                            const g = priorGroups.get(key)
+                            if (g) g.ids.push(row.siswaId)
+                            else priorGroups.set(key, { kelas: row.kelas, status: row.status, ids: [row.siswaId] })
+                        }
+                        for (const g of priorGroups.values()) {
+                            await tx.riwayatKelas.updateMany({
+                                where: {
+                                    tahunAjaran: meta.fromYear,
+                                    siswaId: { in: g.ids },
+                                },
+                                data: { kelas: g.kelas, status: g.status },
+                            })
+                        }
+                    }
+                } else if (allStudentIds.length > 0 && typeof tx.riwayatKelas?.updateMany === "function") {
+                    // Fallback untuk log promosi lama yang belum menyimpan fromYearCreatedIds
+                    await tx.riwayatKelas.updateMany({
+                        where: {
+                            tahunAjaran: meta.fromYear,
+                            siswaId: { in: allStudentIds },
+                            status: { in: ["alumni", "nonaktif"] },
+                        },
+                        data: { status: "aktif" },
                     })
                 }
 

@@ -1,4 +1,5 @@
 // Straight-line depreciation (Penyusutan Garis Lurus) per Indonesian BMD / Permendagri KIB standards
+import { getWIBDateParts } from "@/lib/dateUtils"
 
 export const DEFAULT_UMUR_EKONOMIS_BY_KIB: Record<string, number | null> = {
     A: null, // Tanah tidak mengalami penyusutan
@@ -29,7 +30,7 @@ export function computeAssetDepreciation(
         umurEkonomis?: number | null
         statusAset?: string | null
     },
-    referenceYear = new Date().getFullYear()
+    referenceYear = getWIBDateParts().year
 ): AssetDepreciationResult {
     const qty = Math.max(0, Number(aset.jumlah) || 0)
     const unitPrice = Math.max(0, Number(aset.hargaPerolehan) || 0)

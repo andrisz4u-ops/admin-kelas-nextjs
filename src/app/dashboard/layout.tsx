@@ -272,7 +272,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const mobileNavItems: MobileNavItem[] = isAdmin
         ? [
               {
-                  label: "Home",
+                  label: "Beranda",
                   href: "/dashboard",
                   icon: "home",
                   isActive: pathname === "/dashboard",
@@ -337,7 +337,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             ]
           : [
                 {
-                    label: "Home",
+                    label: "Beranda",
                     href: "/dashboard",
                     icon: "home",
                     isActive: pathname === "/dashboard",
@@ -451,6 +451,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return (
         <SchoolSettingsProvider>
             <div className="min-h-screen flex bg-[var(--surface-canvas)]">
+                <a
+                    href="#main-content"
+                    className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-[var(--brand-primary)] focus:text-white focus:text-sm focus:font-semibold focus:shadow-lg"
+                >
+                    Langsung ke konten utama
+                </a>
                 {/* Sidebar */}
                 <aside
                     ref={sidebarRef}
@@ -641,7 +647,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <div className="flex-1 flex flex-col min-w-0 lg:ml-[264px] print:ml-0 min-h-screen">
                     <DesktopContextBar pageTitle={currentPageTitle} roleLabel={roleLabel} />
 
-                    <main className="flex-1 pt-14 lg:pt-0 pb-20 lg:pb-6 print:pt-0 print:pb-0">
+                    <main id="main-content" className="flex-1 pt-14 lg:pt-0 pb-20 lg:pb-6 print:pt-0 print:pb-0">
                         <div className="p-4 sm:p-6 xl:p-8 w-full max-w-[1380px] mx-auto print:p-0 print:max-w-none">
                             {children}
                         </div>

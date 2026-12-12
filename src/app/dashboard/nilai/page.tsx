@@ -129,6 +129,7 @@ export default function NilaiPage() {
     const [tpLoading, setTpLoading] = useState(false)
     const [tpSaving, setTpSaving] = useState(false)
     const [tpDeletingId, setTpDeletingId] = useState<string | null>(null)
+    const [pendingDeleteTp, setPendingDeleteTp] = useState<TujuanPembelajaranItem | null>(null)
     const [tpKode, setTpKode] = useState("TP-1")
     const [tpDeskripsi, setTpDeskripsi] = useState("")
 
@@ -508,14 +509,16 @@ export default function NilaiPage() {
         }
     }
 
-    const handleDeleteTp = async (id: string) => {
-        if (isReadOnly || tpDeletingId) return
-        setTpDeletingId(id)
+    const handleDeleteTp = async () => {
+        if (isReadOnly || tpDeletingId || !pendingDeleteTp) return
+        const target = pendingDeleteTp
+        setTpDeletingId(target.id)
         try {
-            const res = await fetch(`/api/nilai/tp?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+            const res = await fetch(`/api/nilai/tp?id=${encodeURIComponent(target.id)}`, { method: "DELETE" })
             const data = await res.json().catch(() => ({}))
             if (res.ok) {
-                toast.success("Tujuan Pembelajaran dihapus")
+                toast.success(`Tujuan Pembelajaran ${target.kode} dihapus`)
+                setPendingDeleteTp(null)
                 await fetchTpList()
             } else {
                 toast.error(data.error || "Gagal menghapus TP")
@@ -1040,7 +1043,7 @@ export default function NilaiPage() {
                             }
                         />
                         <StatCard
-                            label="Tuntas KKM"
+                            label="Tuntas KKTP"
                             value={stats.tuntas}
                             hint={`Nilai ≥ ${KKM}`}
                             tone="success"
@@ -1064,7 +1067,7 @@ export default function NilaiPage() {
                         <StatCard
                             label="Belum Diisi"
                             value={stats.belum}
-                            hint={`KKM Sekolah: ${KKM}`}
+                            hint={`KKTP: ${KKM}`}
                             tone={stats.belum > 0 ? "warning" : "success"}
                             icon={
                                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -1104,7 +1107,7 @@ export default function NilaiPage() {
                 {!isFilterReady ? (
                     <EmptyState
                         title="Pilih Mata Pelajaran dan Jenis Nilai"
-                        description="Tentukan mata pelajaran serta kategori penilaian (UH1–UH3, UTS, UAS) untuk menampilkan daftar siswa."
+                        description="Tentukan mata pelajaran serta kategori penilaian Kurikulum Merdeka (SLM 1–3, STS, SAS) untuk menampilkan daftar siswa."
                     />
                 ) : loading ? (
                     <div className="p-4">
@@ -1184,7 +1187,7 @@ export default function NilaiPage() {
 
             {/* Sticky Bottom Save Bar */}
             {!isReadOnly && hasUnsavedChanges && (
-                <div className="sticky bottom-4 z-30 rounded-2xl border border-amber-300 bg-white/95 backdrop-blur-md shadow-[var(--shadow-modal)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="sticky bottom-[76px] lg:bottom-4 z-30 rounded-2xl border border-amber-300 bg-white/95 backdrop-blur-md shadow-[var(--shadow-modal)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 text-sm">
                         <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" aria-hidden="true" />
                         <span className="font-semibold text-[var(--ink-primary)]">
@@ -1324,7 +1327,7 @@ export default function NilaiPage() {
                                             <button
                                                 type="button"
                                                 disabled={tpDeletingId === tp.id}
-                                                onClick={() => handleDeleteTp(tp.id)}
+                                                onClick={() => setPendingDeleteTp(tp)}
                                                 className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors cursor-pointer disabled:opacity-50"
                                             >
                                                 {tpDeletingId === tp.id ? "..." : "Hapus"}
@@ -1337,6 +1340,19 @@ export default function NilaiPage() {
                     )}
                 </div>
             </Modal>
+
+            {/* Confirm Delete TP */}
+            <ConfirmDialog
+                open={pendingDeleteTp !== null}
+                title="Hapus Tujuan Pembelajaran?"
+                message={`Tujuan Pembelajaran ${pendingDeleteTp?.kode || ""} ("${pendingDeleteTp?.deskripsi || ""}") akan dihapus dari daftar TP mata pelajaran ini.`}
+                confirmLabel="Ya, Hapus TP"
+                cancelLabel="Batal"
+                variant="danger"
+                loading={Boolean(tpDeletingId)}
+                onConfirm={handleDeleteTp}
+                onCancel={() => setPendingDeleteTp(null)}
+            />
 
             {/* Modal Riwayat Audit Perubahan Nilai */}
             <Modal

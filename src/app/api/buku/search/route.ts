@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
-import { rateLimit } from "@/lib/rateLimit"
+import { rateLimitDistributed } from "@/lib/rateLimit"
 import { hasActiveSession } from "@/lib/security"
 
 export const dynamic = 'force-dynamic'
@@ -14,10 +14,7 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
         }
 
-        const limiter = rateLimit(`buku-search:${session.user.id}`, {
-            intervalMs: 60 * 1000,
-            maxRequests: 30,
-        })
+        const limiter = await rateLimitDistributed(`buku-search:${session.user.id}`, 30, 60 * 1000)
         if (!limiter.success) {
             return NextResponse.json({ error: "Terlalu banyak pencarian buku. Coba lagi sebentar." }, { status: 429 })
         }

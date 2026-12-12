@@ -209,10 +209,14 @@ export function MyAccountSection({
                     newPassword: "",
                     confirmPassword: "",
                 }))
+                const nextTokenVersion =
+                    typeof result.tokenVersion === "number"
+                        ? result.tokenVersion
+                        : result.user?.tokenVersion
                 await updateSession({
                     name: myAccount.name,
-                    ...(typeof result.user?.tokenVersion === "number"
-                        ? { tokenVersion: result.user.tokenVersion }
+                    ...(typeof nextTokenVersion === "number" && typeof result.versionProof === "string"
+                        ? { tokenVersion: nextTokenVersion, versionProof: result.versionProof }
                         : {}),
                 })
             } else {

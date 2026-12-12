@@ -13,6 +13,8 @@ export interface RateLimitResult {
 }
 
 const MAX_CACHE_ENTRIES = 5000
+const PRUNE_INTERVAL_MS = 5 * 60 * 1000
+let lastPrunedAt = 0
 
 // In-memory bounded LRU / sliding window cache
 const ipCache = new Map<string, RateLimitRecord>()
@@ -137,6 +139,22 @@ export async function rateLimitDistributed(
             return rateLimit(key, { maxRequests: limit, intervalMs: windowMs })
         }
 
+        // Throttled expired-bucket cleanup (at most once per 5 minutes per instance)
+        const nowMs = now.getTime()
+        if (nowMs - lastPrunedAt >= PRUNE_INTERVAL_MS) {
+            lastPrunedAt = nowMs
+            const bucketModel = (
+                prisma as unknown as {
+                    rateLimitBucket?: {
+                        deleteMany?: (args: { where: { resetAt: { lt: Date } } }) => Promise<unknown>
+                    }
+                }
+            ).rateLimitBucket
+            if (typeof bucketModel?.deleteMany === "function") {
+                Promise.resolve(bucketModel.deleteMany({ where: { resetAt: { lt: now } } })).catch(() => {})
+            }
+        }
+
         return {
             success: count <= limit,
             limit,
@@ -148,14 +166,59 @@ export async function rateLimitDistributed(
     }
 }
 
-export function getClientIp(req: Request): string {
-    const forwarded = req.headers.get("x-forwarded-for")
-    if (forwarded) {
-        return forwarded.split(",")[0].trim()
+type HeaderLike =
+    | Headers
+    | (Record<string, string | string[] | undefined> & { get?: (key: string) => string | null })
+
+function readHeader(headers: HeaderLike | null | undefined, name: string): string | null {
+    if (!headers) return null
+    if (typeof headers.get === "function") {
+        const val = headers.get(name)
+        return val ? val.trim() : null
     }
-    const realIp = req.headers.get("x-real-ip")
+    const rec = headers as Record<string, string | string[] | undefined>
+    const raw = rec[name] ?? rec[name.toLowerCase()]
+    if (Array.isArray(raw)) {
+        return raw.length > 0 ? String(raw[raw.length - 1]).trim() : null
+    }
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null
+}
+
+function pickRightmostIp(headerVal: string): string | null {
+    const parts = headerVal
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+    return parts.length > 0 ? parts[parts.length - 1] : null
+}
+
+export function getClientIp(req: Request | { headers?: HeaderLike | null }): string {
+    const headers = req?.headers
+    if (!headers) return "127.0.0.1"
+
+    // Prefer trusted platform/proxy single-client headers first
+    const vercelIp = readHeader(headers, "x-vercel-forwarded-for")
+    if (vercelIp) {
+        const picked = pickRightmostIp(vercelIp)
+        if (picked) return picked
+    }
+
+    const cfIp = readHeader(headers, "cf-connecting-ip")
+    if (cfIp) {
+        return cfIp
+    }
+
+    const realIp = readHeader(headers, "x-real-ip")
     if (realIp) {
-        return realIp.trim()
+        return realIp
     }
+
+    // Fallback to x-forwarded-for: choose rightmost non-empty IP (closest to trusted proxy)
+    const forwarded = readHeader(headers, "x-forwarded-for")
+    if (forwarded) {
+        const picked = pickRightmostIp(forwarded)
+        if (picked) return picked
+    }
+
     return "127.0.0.1"
 }

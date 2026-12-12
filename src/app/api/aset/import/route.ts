@@ -96,6 +96,9 @@ export async function POST(request: Request) {
                 else if (norm === "tahun" || norm === "tahunperolehan" || norm === "thn") candidateMap.tahunPerolehan = colNumber
                 else if (norm === "sumberdana" || norm === "sumber" || norm === "dana") candidateMap.sumberDana = colNumber
                 else if (norm === "hargaperolehan" || norm === "hargasatuan" || norm === "harga") candidateMap.hargaPerolehan = colNumber
+                else if (norm === "kodebarang" || norm === "kodeaset" || norm === "kodebmd") candidateMap.kodeBarang = colNumber
+                else if (norm === "nomorregister" || norm === "noregister" || norm === "register" || norm === "noreg") candidateMap.nomorRegister = colNumber
+                else if (norm === "umurekonomis" || norm === "masamanfaat" || norm === "umur") candidateMap.umurEkonomis = colNumber
                 else if (norm === "nilaiunit" || norm === "nilaiperunit") candidateMap.nilaiPerUnit = colNumber
                 else if (norm === "tglbeli" || norm === "tanggalbeli" || norm === "tanggalpembelian") candidateMap.tanggalBeli = colNumber
                 else if (norm === "buktikepemilikan" || norm === "bukti" || norm === "nobukti") candidateMap.buktiKepemilikan = colNumber
@@ -119,6 +122,8 @@ export async function POST(request: Request) {
 
         const asetCandidates: {
             namaAset: string
+            kodeBarang: string | null
+            nomorRegister: string | null
             kib: string
             kategori: string
             jumlah: number
@@ -128,6 +133,7 @@ export async function POST(request: Request) {
             sumberDana: string
             hargaPerolehan: number
             nilaiPerUnit: number | null
+            umurEkonomis: number | null
             tanggalBeli: Date | null
             buktiKepemilikan: string | null
             keterangan: string | null
@@ -147,6 +153,9 @@ export async function POST(request: Request) {
             const tahunCol = getCol("tahunPerolehan", 8)
             const sumberCol = getCol("sumberDana", 9)
             const hargaCol = getCol("hargaPerolehan", 10)
+            const kodeBarangCol = getCol("kodeBarang", -1)
+            const nomorRegisterCol = getCol("nomorRegister", -1)
+            const umurEkonomisCol = getCol("umurEkonomis", -1)
             const nilaiCol = getCol("nilaiPerUnit", 11)
             const tglBeliCol = getCol("tanggalBeli", -1)
             const buktiCol = getCol("buktiKepemilikan", 12)
@@ -197,6 +206,39 @@ export async function POST(request: Request) {
                 }
             }
 
+            const rawKodeBarang = kodeBarangCol && kodeBarangCol > 0 ? extractExcelCellText(row.getCell(kodeBarangCol).value).trim() : ""
+            const rawNomorRegister = nomorRegisterCol && nomorRegisterCol > 0 ? extractExcelCellText(row.getCell(nomorRegisterCol).value).trim() : ""
+
+            let kodeBarang: string | null = null
+            let nomorRegister: string | null = null
+            if (rawKodeBarang && rawKodeBarang !== "-") {
+                if (!rawNomorRegister && rawKodeBarang.includes("/")) {
+                    const [kPart, rPart] = rawKodeBarang.split("/").map((s) => s.trim())
+                    kodeBarang = kPart ? kPart.slice(0, 100) : null
+                    nomorRegister = rPart ? rPart.slice(0, 50) : null
+                } else if (!rawNomorRegister && /^reg\.?\s+/i.test(rawKodeBarang)) {
+                    nomorRegister = rawKodeBarang.replace(/^reg\.?\s+/i, "").trim().slice(0, 50) || null
+                } else {
+                    kodeBarang = rawKodeBarang.slice(0, 100)
+                }
+            }
+            if (rawNomorRegister && rawNomorRegister !== "-") {
+                nomorRegister = rawNomorRegister.slice(0, 50)
+            }
+
+            let umurEkonomis: number | null = null
+            if (umurEkonomisCol && umurEkonomisCol > 0) {
+                const rawUmurVal = row.getCell(umurEkonomisCol).value
+                const rawUmurText = extractExcelCellText(rawUmurVal).trim()
+                if (rawUmurText && rawUmurText !== "-" && !/tidak\s*menyusut/i.test(rawUmurText)) {
+                    const match = rawUmurText.match(/^(\d+)/)
+                    const parsedUmur = match ? parseInt(match[1], 10) : parseIndonesianNumber(rawUmurVal)
+                    if (parsedUmur !== null && Number.isFinite(parsedUmur) && parsedUmur >= 1 && parsedUmur <= 100) {
+                        umurEkonomis = Math.round(parsedUmur)
+                    }
+                }
+            }
+
             const rawBukti = buktiCol ? extractExcelCellText(row.getCell(buktiCol).value) : ""
             const buktiKepemilikan = rawBukti && rawBukti !== "-" ? rawBukti : null
 
@@ -205,6 +247,8 @@ export async function POST(request: Request) {
 
             asetCandidates.push({
                 namaAset,
+                kodeBarang,
+                nomorRegister,
                 kib,
                 kategori,
                 jumlah,
@@ -214,6 +258,7 @@ export async function POST(request: Request) {
                 sumberDana,
                 hargaPerolehan,
                 nilaiPerUnit,
+                umurEkonomis,
                 tanggalBeli,
                 buktiKepemilikan,
                 keterangan,

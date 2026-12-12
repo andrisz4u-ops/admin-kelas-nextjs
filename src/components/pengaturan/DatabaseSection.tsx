@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useState, useRef } from "react"
 import toast from "react-hot-toast"
 import { DbInfo } from "./types"
 import { getWIBDateString } from "@/lib/dateUtils"
@@ -54,6 +54,7 @@ export function DatabaseSection({
     const [restoring, setRestoring] = useState(false)
     const [pendingAction, setPendingAction] = useState<{ action: string; title: string; message: string } | null>(null)
     const [resetting, setResetting] = useState(false)
+    const restoreFileInputRef = useRef<HTMLInputElement>(null)
 
     const handleExportBackup = async () => {
         if (exporting) return
@@ -256,25 +257,32 @@ export function DatabaseSection({
                                 Download Backup (.json)
                             </Button>
 
-                            <label
-                                htmlFor="db-restore-upload"
-                                className={`inline-flex items-center justify-center font-semibold rounded-[10px] transition-all duration-150 border border-[var(--border-strong)] bg-white text-[var(--brand-primary)] hover:bg-slate-50 shadow-2xs text-xs px-3 py-1.5 gap-1.5 min-h-[32px] ${
-                                    validatingRestore ? "opacity-50 pointer-events-none" : "cursor-pointer"
-                                }`}
+                            <input
+                                ref={restoreFileInputRef}
+                                id="db-restore-upload"
+                                type="file"
+                                accept=".json,application/json"
+                                onChange={handleSelectRestoreFile}
+                                disabled={validatingRestore}
+                                className="sr-only"
+                                tabIndex={-1}
+                                aria-hidden="true"
+                            />
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                loading={validatingRestore}
+                                onClick={() => restoreFileInputRef.current?.click()}
+                                className="text-[var(--brand-primary)]"
+                                icon={
+                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                                    </svg>
+                                }
                             >
-                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                                </svg>
-                                <span>{validatingRestore ? "Memvalidasi Dry-Run..." : "Pilih File Restore (.json)"}</span>
-                                <input
-                                    id="db-restore-upload"
-                                    type="file"
-                                    accept=".json,application/json"
-                                    onChange={handleSelectRestoreFile}
-                                    disabled={validatingRestore}
-                                    className="hidden"
-                                />
-                            </label>
+                                {validatingRestore ? "Memvalidasi Dry-Run..." : "Pilih File Restore (.json)"}
+                            </Button>
                         </div>
 
                         {restorePreview && (
@@ -447,7 +455,7 @@ export function DatabaseSection({
                                     Unduh backup terlebih dahulu sebelum menghapus data secara permanen.
                                 </p>
                             </div>
-                            <StatusBadge tone="danger" dot size="xs">Irreversible</StatusBadge>
+                            <StatusBadge tone="danger" dot size="xs">Permanen</StatusBadge>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

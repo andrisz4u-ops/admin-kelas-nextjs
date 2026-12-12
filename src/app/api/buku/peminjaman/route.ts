@@ -75,6 +75,9 @@ export async function GET(request: Request) {
         const statusParam = searchParams.get("status")?.trim() || ""
         const searchParam = searchParams.get("search")?.trim() || ""
         const bukuIdParam = searchParams.get("bukuId")?.trim() || ""
+        const pageParam = searchParams.get("page")
+        const limitParam = searchParams.get("limit")
+        const hasPagination = Boolean(pageParam || limitParam)
 
         const todayStr = getWIBDateString()
         const todayUtc = parseToUTCMidnight(todayStr)
@@ -109,11 +112,44 @@ export async function GET(request: Request) {
             ]
         }
 
-        const records = await prisma.peminjamanBuku.findMany({
-            where,
-            orderBy: { createdAt: "desc" },
-            include: PEMINJAMAN_INCLUDE,
-        })
+        type PeminjamanWithRelations = Prisma.PeminjamanBukuGetPayload<{ include: typeof PEMINJAMAN_INCLUDE }>
+        let pagination: { total: number; page: number; limit: number; totalPages: number } | undefined
+        let records: PeminjamanWithRelations[]
+
+        if (hasPagination) {
+            const rawPage = parseInt(pageParam || "1", 10)
+            const rawLimit = parseInt(limitParam || "20", 10)
+            const page = Number.isNaN(rawPage) ? 1 : Math.max(1, rawPage)
+            const limit = Number.isNaN(rawLimit) ? 20 : Math.min(200, Math.max(1, rawLimit))
+            const skip = (page - 1) * limit
+
+            const [rawTotal, pagedRecords] = await Promise.all([
+                typeof prisma.peminjamanBuku.count === "function"
+                    ? prisma.peminjamanBuku.count({ where })
+                    : Promise.resolve(undefined),
+                prisma.peminjamanBuku.findMany({
+                    where,
+                    orderBy: { createdAt: "desc" },
+                    include: PEMINJAMAN_INCLUDE,
+                    skip,
+                    take: limit,
+                }),
+            ])
+            records = pagedRecords
+            const total = typeof rawTotal === "number" ? rawTotal : records.length
+            pagination = {
+                total,
+                page,
+                limit,
+                totalPages: Math.ceil(total / limit),
+            }
+        } else {
+            records = await prisma.peminjamanBuku.findMany({
+                where,
+                orderBy: { createdAt: "desc" },
+                include: PEMINJAMAN_INCLUDE,
+            })
+        }
 
         const summaryBaseWhere: Prisma.PeminjamanBukuWhereInput = bukuIdParam
             ? { bukuId: bukuIdParam }
@@ -195,6 +231,7 @@ export async function GET(request: Request) {
             data,
             summary,
             today: todayStr,
+            ...(pagination ? { pagination } : {}),
         })
     } catch (error) {
         console.error("Error fetching peminjaman buku:", error)
@@ -287,19 +324,23 @@ export async function POST(request: Request) {
             typeof catatan === "string" && catatan.trim() !== "" ? catatan.trim().slice(0, 500) : null
 
         const created = await prisma.$transaction(async (tx) => {
+            if (typeof tx.$queryRaw === "function") {
+                await tx.$queryRaw`SELECT id FROM "Buku" WHERE id = ${cleanBukuId} FOR UPDATE`
+            }
+
             const buku = await tx.buku.findUnique({ where: { id: cleanBukuId } })
             if (!buku) {
                 throw new CirculationHttpError(404, "Buku tidak ditemukan")
             }
 
             const agg = await tx.peminjamanBuku.aggregate({
-                where: { bukuId: cleanBukuId, status: "dipinjam" },
+                where: { bukuId: cleanBukuId, status: { in: ["dipinjam", "hilang"] } },
                 _sum: { jumlah: true },
             })
-            const activeBorrowed = agg?._sum?.jumlah ?? 0
-            const tersedia = Math.max(0, buku.jumlahCopy - activeBorrowed)
+            const unavailableCount = agg?._sum?.jumlah ?? 0
+            const tersedia = Math.max(0, buku.jumlahCopy - unavailableCount)
 
-            if (buku.jumlahCopy - activeBorrowed < parsedJumlah) {
+            if (buku.jumlahCopy - unavailableCount < parsedJumlah) {
                 throw new CirculationHttpError(
                     409,
                     `Stok buku tidak mencukupi (tersedia ${tersedia} eksemplar).`,
@@ -445,27 +486,6 @@ export async function PUT(request: Request) {
             parsedTanggalKembali = parsed
         }
 
-        // Guard stock if reopening a previously closed record back to "dipinjam"
-        if (
-            existing.status !== "dipinjam" &&
-            status === "dipinjam" &&
-            existing.buku &&
-            typeof prisma.peminjamanBuku.aggregate === "function"
-        ) {
-            const agg = await prisma.peminjamanBuku.aggregate({
-                where: { bukuId: existing.bukuId, status: "dipinjam" },
-                _sum: { jumlah: true },
-            })
-            const activeBorrowed = agg?._sum?.jumlah ?? 0
-            const tersedia = Math.max(0, existing.buku.jumlahCopy - activeBorrowed)
-            if (existing.buku.jumlahCopy - activeBorrowed < existing.jumlah) {
-                return NextResponse.json(
-                    { error: `Stok buku tidak mencukupi (tersedia ${tersedia} eksemplar).`, tersedia },
-                    { status: 409 }
-                )
-            }
-        }
-
         const updateData: Prisma.PeminjamanBukuUpdateInput = {
             status,
             tanggalKembali: parsedTanggalKembali,
@@ -478,11 +498,66 @@ export async function PUT(request: Request) {
                     : null
         }
 
-        const updated = await prisma.peminjamanBuku.update({
-            where: { id: cleanId },
-            data: updateData,
-            include: PEMINJAMAN_INCLUDE,
-        })
+        // Guard stock atomically under row lock whenever reopening a returned/non-active loan back to "dipinjam" or "hilang"
+        const isReopeningToUnavailable =
+            existing.status !== "dipinjam" &&
+            existing.status !== "hilang" &&
+            (status === "dipinjam" || status === "hilang")
+
+        type UpdatedPeminjaman = Prisma.PeminjamanBukuGetPayload<{ include: typeof PEMINJAMAN_INCLUDE }>
+        let updated: UpdatedPeminjaman
+
+        if (isReopeningToUnavailable) {
+            const runReopen = async (db: typeof prisma | Prisma.TransactionClient) => {
+                if (typeof (db as { $queryRaw?: unknown }).$queryRaw === "function") {
+                    await (db as Prisma.TransactionClient).$queryRaw`SELECT id FROM "Buku" WHERE id = ${existing.bukuId} FOR UPDATE`
+                }
+
+                const freshBuku =
+                    typeof db.buku?.findUnique === "function"
+                        ? (await db.buku.findUnique({ where: { id: existing.bukuId } })) ?? existing.buku
+                        : existing.buku
+
+                if (freshBuku && typeof db.peminjamanBuku?.aggregate === "function") {
+                    const agg = await db.peminjamanBuku.aggregate({
+                        where: { bukuId: existing.bukuId, status: { in: ["dipinjam", "hilang"] } },
+                        _sum: { jumlah: true },
+                    })
+                    const unavailableCount = agg?._sum?.jumlah ?? 0
+                    const tersedia = Math.max(0, freshBuku.jumlahCopy - unavailableCount)
+                    const needed = existing.jumlah ?? 1
+                    if (freshBuku.jumlahCopy - unavailableCount < needed) {
+                        throw new CirculationHttpError(
+                            409,
+                            `Stok buku tidak mencukupi (tersedia ${tersedia} eksemplar).`,
+                            { tersedia }
+                        )
+                    }
+                }
+
+                const record = await db.peminjamanBuku.update({
+                    where: { id: cleanId },
+                    data: updateData,
+                    include: PEMINJAMAN_INCLUDE,
+                })
+                return { record }
+            }
+
+            let txResult: { record: typeof updated } | undefined
+            if (typeof prisma.$transaction === "function") {
+                txResult = await prisma.$transaction((tx) => runReopen(tx))
+            }
+            if (!txResult) {
+                txResult = await runReopen(prisma)
+            }
+            updated = txResult.record
+        } else {
+            updated = await prisma.peminjamanBuku.update({
+                where: { id: cleanId },
+                data: updateData,
+                include: PEMINJAMAN_INCLUDE,
+            })
+        }
 
         await logActivity({
             userId: session.user.id,
@@ -500,6 +575,12 @@ export async function PUT(request: Request) {
 
         return NextResponse.json(updated)
     } catch (error) {
+        if (error instanceof CirculationHttpError) {
+            return NextResponse.json(
+                { error: error.message, ...(error.extra || {}) },
+                { status: error.status }
+            )
+        }
         if (isPrismaErrorCode(error, "P2025")) {
             return NextResponse.json({ error: "Data peminjaman tidak ditemukan" }, { status: 404 })
         }

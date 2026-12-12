@@ -253,6 +253,13 @@
     background-color: #f8fafc;
   }
 
+  .table-ledger tfoot td {
+    padding: 0.75rem 1rem;
+    border-top: 2px solid var(--border-strong);
+    color: var(--ink-primary);
+    vertical-align: middle;
+  }
+
   /* Refined Subtle Architectural Grid Background (for Login / Hero accents) */
   .bg-ledger-grid {
     background-image:
@@ -286,6 +293,12 @@
   @page {
     size: auto;
     margin: 10mm 12mm 10mm 12mm;
+  }
+
+  html,
+  body {
+    overflow: visible !important;
+    height: auto !important;
   }
 
   body {
