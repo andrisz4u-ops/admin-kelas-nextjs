@@ -103,8 +103,6 @@ export const config = {
         "/api/aset/:path*",
         "/api/avatar/:path*",
         "/api/buku/:path*",
-        "/api/fix-duplicates/:path*",
-        "/api/force-seed/:path*",
         "/api/jadwal/:path*",
         "/api/jurnal/:path*",
         "/api/kalender/:path*",
@@ -113,7 +111,6 @@ export const config = {
         "/api/rekap/:path*",
         "/api/settings/:path*",
         "/api/siswa/:path*",
-        "/api/upload/:path*",
         "/api/users/:path*",
     ],
 }

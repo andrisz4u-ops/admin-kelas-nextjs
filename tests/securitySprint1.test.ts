@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import { describe, it, expect } from "vitest"
 import {
     canTeachMapel,
@@ -8,8 +10,6 @@ import {
     sanitizeFilename,
     parseIndonesianNumber,
 } from "@/lib/security"
-import { GET as forceSeedGet } from "../src/app/api/force-seed/route"
-import { GET as fixDuplicatesGet } from "../src/app/api/fix-duplicates/route"
 
 // Valid minimal 1x1 PNG bytes
 const VALID_PNG_BASE64 =
@@ -124,12 +124,22 @@ describe("Sprint 1 Security & Data Integrity Guards", () => {
         })
     })
 
-    describe("Disabled Dangerous GET Endpoints", () => {
-        it("returns 410 Gone for /api/force-seed and /api/fix-duplicates", async () => {
-            const res1 = await forceSeedGet()
-            const res2 = await fixDuplicatesGet()
-            expect(res1.status).toBe(410)
-            expect(res2.status).toBe(410)
+    describe("Removed Dangerous Endpoints & Legacy Prisma Scripts", () => {
+        it("ensures legacy dead API routes and hardcoded-credential prisma scripts are removed", () => {
+            const root = process.cwd()
+            const removedPaths = [
+                "src/app/api/force-seed/route.ts",
+                "src/app/api/fix-duplicates/route.ts",
+                "src/app/api/upload/route.ts",
+                "prisma/add-kepsek.ts",
+                "prisma/reset-admin.js",
+                "prisma/check-admin.js",
+                "prisma/check-users.js",
+                "prisma/cleanup-absensi.ts",
+            ]
+            for (const rel of removedPaths) {
+                expect(fs.existsSync(path.join(root, rel))).toBe(false)
+            }
         })
     })
 })
